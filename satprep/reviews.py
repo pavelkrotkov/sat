@@ -222,6 +222,28 @@ def _latest_review_for_question(conn, question_id: int):
     ).fetchone()
 
 
+def _draft_notes(existing, generator_notes: dict | None, confidence: str, now: str) -> dict:
+    notes = dict(generator_notes or {})
+    if confidence:
+        notes.setdefault("confidence", confidence)
+    if existing is None:
+        notes.setdefault("first_generated_at", now)
+        return notes
+
+    previous = json.loads(existing["provenance_json"] or "{}")
+    notes["first_generated_at"] = previous.get("first_generated_at", existing["created_at"])
+    notes["edits"] = previous.get("edits") or []
+    notes["edits"].append(
+        {
+            "at": now,
+            "type": "regenerate",
+            "actor": notes.get("actor", ""),
+            "reason": "upsert_draft regenerated an existing draft",
+        }
+    )
+    return notes
+
+
 def upsert_draft(
     conn,
     *,
@@ -274,10 +296,7 @@ def upsert_draft(
             )
         # existing is DRAFT — fall through to the in-place update.
     now = utc_now()
-    notes = dict(generator_notes or {})
-    notes.setdefault("first_generated_at", now)
-    if confidence:
-        notes.setdefault("confidence", confidence)
+    notes = _draft_notes(existing, generator_notes, confidence, now)
     # Coerce the evidence payload: callers may pass either a list of
     # canonical text citations (the LLM/rule explanation output) or a
     # list of non-canonical {role, letter?, ref?} refs. The schema only
@@ -285,25 +304,6 @@ def upsert_draft(
     # question text (PR-44 round-1 P1).
     refs = _coerce_evidence_refs(evidence, evidence_refs)
     if existing is not None:
-        # Update the draft in place; merge edits/provenance from the
-        # previous row so a re-generated draft keeps its audit history
-        # (PR-44 round-1 P2). The local `notes` is freshly built, but
-        # we must pull `edits` and `first_generated_at` from the prior
-        # row if it had them.
-        prev_notes = json.loads(existing["provenance_json"] or "{}")
-        notes.setdefault("first_generated_at", prev_notes.get("first_generated_at", now))
-        # Merge prior edit log; the new generator run records a fresh
-        # generation entry at the head of the array.
-        prev_edits = list(prev_notes.get("edits", []) or [])
-        prev_edits.append(
-            {
-                "at": now,
-                "type": "regenerate",
-                "actor": (generator_notes or {}).get("actor", ""),
-                "reason": "upsert_draft regenerated an existing draft",
-            }
-        )
-        notes["edits"] = prev_edits
         conn.execute(
             """UPDATE question_reviews SET
                  question_fingerprint=?, updated_at=?, generator=?, model=?,
@@ -584,9 +584,7 @@ def edit_review(
             f"review {review_id} is stale (question fingerprint changed "
             f"or question missing/inactive); reject it instead of editing"
         )
-    now = utc_now()
-    prev_notes = json.loads(rev.provenance_json or "{}")
-    edits = prev_notes.get("edits", [])
+    values = {}
     changes = {}
     for name, new_val in (
         ("tested_task", tested_task),
@@ -596,51 +594,37 @@ def edit_review(
         ("kb_tactic_refs", kb_tactic_refs),
     ):
         old_val = getattr(rev, name)
-        # None (or empty string) means "no change requested". A
-        # genuinely empty string would erase the field, which callers
-        # can request by passing a sentinel if ever needed; the CLI
-        # only passes non-empty values.
-        if new_val in (None, ""):
-            continue
-        if new_val != old_val:
-            changes[name] = {"from": old_val, "to": new_val}
-    if changes:
-        # PR-44 round-1 P2: editing an APPROVED review moves it to
-        # EDITED so an exported file's provenance no longer claims the
-        # original approval is the latest review step.
-        prev_state = rev.state
-        new_state = EDITED if prev_state == APPROVED else prev_state
-        edits.append(
-            {
-                "at": now,
-                "type": "edit",
-                "reason": reason,
-                "actor": actor,
-                "changes": changes,
-            }
-        )
-        # Persist the edits array back into the notes dict (the local
-        # `edits` was a copy of the list inside prev_notes).
-        prev_notes["edits"] = edits
-        conn.execute(
-            """UPDATE question_reviews SET
-                 tested_task=?, tempting_answer=?, exact_failure=?,
-                 correct_reasoning=?, kb_tactic_refs=?, updated_at=?,
-                 provenance_json=?, state=?
-               WHERE id=?""",
-            (
-                tested_task or rev.tested_task,
-                tempting_answer or rev.tempting_answer,
-                exact_failure or rev.exact_failure,
-                correct_reasoning or rev.correct_reasoning,
-                json.dumps(kb_tactic_refs or rev.kb_tactic_refs),
-                now,
-                json.dumps(prev_notes),
-                new_state,
-                review_id,
-            ),
-        )
-        conn.commit()
+        # The CLI uses empty text for omitted fields; [] explicitly clears refs.
+        values[name] = old_val if new_val in (None, "") else new_val
+        if values[name] != old_val:
+            changes[name] = {"from": old_val, "to": values[name]}
+    if not changes:
+        return rev
+
+    now = utc_now()
+    notes = json.loads(rev.provenance_json or "{}")
+    notes.setdefault("edits", []).append(
+        {"at": now, "type": "edit", "reason": reason, "actor": actor, "changes": changes}
+    )
+    conn.execute(
+        """UPDATE question_reviews SET
+             tested_task=?, tempting_answer=?, exact_failure=?,
+             correct_reasoning=?, kb_tactic_refs=?, updated_at=?,
+             provenance_json=?, state=?
+           WHERE id=?""",
+        (
+            values["tested_task"],
+            values["tempting_answer"],
+            values["exact_failure"],
+            values["correct_reasoning"],
+            json.dumps(values["kb_tactic_refs"]),
+            now,
+            json.dumps(notes),
+            EDITED if rev.state == APPROVED else rev.state,
+            review_id,
+        ),
+    )
+    conn.commit()
     return get_review(conn, review_id)
 
 
