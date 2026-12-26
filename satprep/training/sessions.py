@@ -3,6 +3,7 @@
 import json
 import re
 import statistics
+from dataclasses import dataclass
 
 from .. import config
 from ..clock import utc_now
@@ -43,17 +44,36 @@ def create_session(
     return {"plan": plan, "questions": questions}
 
 
+@dataclass(frozen=True)
+class SessionProgress:
+    ids: list[int]
+    next_index: int | None
+    immediate_feedback: bool
+
+
+def session_progress(conn, session_id: str) -> SessionProgress | None:
+    row = conn.execute("SELECT mode, plan_json FROM sessions WHERE id=?", (session_id,)).fetchone()
+    if row is None:
+        return None
+    ids = [item["question_id"] for item in json.loads(row["plan_json"])]
+    answered = {
+        r[0]
+        for r in conn.execute("SELECT question_id FROM attempts WHERE session_id=?", (session_id,))
+    }
+    pending = next((i for i, qid in enumerate(ids) if qid not in answered), None)
+    return SessionProgress(ids, pending, row["mode"] != "fresh_benchmark")
+
+
 def submit_answer(
     conn, session_id: str, question_id: int, chosen_letter: str, confidence: int, time_ms: int
 ) -> dict:
-    """Record one attempt; returns {'correct', 'key'} without revealing more."""
+    """Finish in the caller's transaction, even if the student never opens results."""
     sess = conn.execute(
         "SELECT status, plan_json, mode FROM sessions WHERE id=?", (session_id,)
     ).fetchone()
     if sess is None:
         raise ValueError(f"Unknown session {session_id}")
-    if sess["status"] != "open":
-        raise ValueError(f"Session {session_id} is not open")
+
     plan_ids = {item["question_id"] for item in json.loads(sess["plan_json"])}
     if question_id not in plan_ids:
         raise ValueError(f"Question {question_id} is not part of session {session_id}")
@@ -64,6 +84,17 @@ def submit_answer(
     if prior is not None:
         # retried submission: never double-count attempts or spacing updates
         return {"correct": bool(prior["correct"]), "key": "", "error_tags": [], "duplicate": True}
+    if sess["status"] != "open":
+        raise ValueError(f"Session {session_id} is not open")
+    result = _record_attempt(conn, session_id, question_id, chosen_letter, confidence, time_ms)
+    progress = session_progress(conn, session_id)
+    if progress is not None and progress.next_index is None:
+        conn.execute("UPDATE sessions SET status='completed' WHERE id=?", (session_id,))
+        compute_weakness(conn)
+    return result
+
+
+def _record_attempt(conn, session_id, question_id, chosen_letter, confidence, time_ms):
     q = load(conn, question_id)
     if q is None:
         raise ValueError(f"Question {question_id} not found")
@@ -214,22 +245,29 @@ def current_streak(conn, session_id: str) -> int:
 
 
 def complete_session(conn, session_id: str) -> dict:
-    conn.execute("UPDATE sessions SET status='completed' WHERE id=?", (session_id,))
+    """Read the score without mutating the session or weakness profile."""
     rows = conn.execute(
         """SELECT a.*, q.correct_letter FROM attempts a
            JOIN questions q ON q.id=a.question_id WHERE a.session_id=?""",
         (session_id,),
     ).fetchall()
-    times = [r["time_ms"] for r in rows if r["time_ms"]]
-    result = {
+    times = []
+    correct = confident_wrong = low_conf_right = 0
+    for row in rows:
+        if row["time_ms"]:
+            times.append(row["time_ms"])
+        if row["correct"]:
+            correct += 1
+            low_conf_right += row["confidence"] <= 2
+        elif row["confidence"] >= 3:
+            confident_wrong += 1
+    return {
         "total": len(rows),
-        "correct": sum(r["correct"] for r in rows),
+        "correct": correct,
         "median_time_s": round(statistics.median(times) / 1000, 1) if times else None,
-        "confident_wrong": sum(1 for r in rows if not r["correct"] and r["confidence"] >= 3),
-        "low_conf_right": sum(1 for r in rows if r["correct"] and r["confidence"] <= 2),
+        "confident_wrong": confident_wrong,
+        "low_conf_right": low_conf_right,
     }
-    compute_weakness(conn)  # refresh profile immediately after session
-    return result
 
 
 def review_payload(conn, session_id: str) -> list[dict]:

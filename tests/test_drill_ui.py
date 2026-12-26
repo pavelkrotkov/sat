@@ -298,7 +298,7 @@ def test_recent_scores_ignore_the_imported_history(live):
     """`mode='historical'` attempts are the scraped Bluebook backlog, not
     sessions she sat. Counting them would put a wall of 100%s on the screen."""
     with db_context(live) as conn:
-        sess = create_session(conn, "error_clinic", count=2, seed="hist")
+        sess = create_session(conn, "error_clinic", count=1, seed="hist")
         sid = sess["plan"]["session_id"]
         submit_answer(conn, sid, sess["questions"][0]["id"], "B", 3, 100)
         complete_session(conn, sid)
