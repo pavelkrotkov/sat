@@ -18,58 +18,18 @@ from pathlib import Path
 from .. import config
 from ..clock import utc_now
 from . import fingerprint as fpmod
-from .parse_snapshot import ParsedQuestion, parse_snapshot
+from .bluebook import answer_letter as _letter
+from .bluebook import historical_correctness, interpret
 from .qbank_fetch import insert_qbank_row
-from .repair import merge_fields
 from .tagger import diagnose_attempt
 
 
-def _letter(value: str | None) -> str:
-    """Extract an answer letter; labels like 'Correct Answer: B' yield B, not C."""
-    if not value:
-        return ""
-    matches = re.findall(r"(?:^|[^A-Za-z])([A-H])(?:[^A-Za-z]|$)", str(value).upper())
-    return matches[-1] if matches else ""
-
-
-def _status_of(rec: dict) -> tuple[str, str]:
-    """Return (student_letter, correct_letter) preferring snapshot data."""
-    my = rec.get("my_answer") or ""
-    student = (
-        _letter(my.split(";")[0])
-        if ";" in my
-        else (_letter(my) if "correct" not in my.lower() else "")
-    )
-    correct = _letter(rec.get("correct_answer"))
-    return student, correct
-
-
-def _historical_correctness(rec: dict) -> int | None:
-    status = rec.get("answer_status")
-    if status in ("Correct", "Incorrect"):
-        return 1 if status == "Correct" else 0
-    my = (rec.get("my_answer") or "").lower()
-    if "incorrect" in my:
-        return 0
-    if "correct" in my and rec.get("correct_answer"):
-        return 1
-    return None  # unknown - do not fabricate
-
-
 def _parse_bluebook_record(rec: dict, stats: dict) -> tuple[dict, str]:
-    snap_path = rec.get("html_snapshot_path")
-    parsed = None
-    if snap_path and Path(snap_path).exists():
-        try:
-            parsed = parse_snapshot(Path(snap_path).read_text())
-        except Exception:
-            parsed = None
-    if parsed is None:
+    merged, warnings, snap_path, status = interpret(rec)
+    if status != "parsed":
         stats["parse_fallbacks"] += 1
-        parsed = _question_from_json_record(rec)
-    merged, warnings = merge_fields(parsed, rec)
     stats["field_warnings"].extend(f"{rec.get('uid')}: {warning}" for warning in warnings)
-    return merged, snap_path or ""
+    return merged, snap_path
 
 
 def _insert_bluebook_question(conn, rec: dict, merged: dict, fp: str, snap_path: str) -> int:
@@ -137,7 +97,7 @@ def _bluebook_question_id(
 def _record_bluebook_attempt(
     conn, rec: dict, merged: dict, qid: int, student_letter: str, stats: dict
 ) -> None:
-    correctness = _historical_correctness(rec)
+    correctness = historical_correctness(rec)
     session_key = f"hist:{rec.get('uid')}"
     seen = conn.execute("SELECT 1 FROM attempts WHERE session_id=?", (session_key,)).fetchone()
     if correctness is None or seen:
@@ -224,27 +184,6 @@ def ingest_bluebook(conn) -> dict:
         stats["records_seen"] += 1
         _ingest_bluebook_record(conn, rec, stats)
     return stats
-
-
-def _question_from_json_record(rec: dict) -> ParsedQuestion:
-    text = rec.get("question_text") or ""
-    choices = []
-    for i, raw in enumerate(rec.get("answer_choices") or []):
-        t = re.sub(r"^[A-H][\.\)]\s*", "", str(raw))
-        choices.append({"letter": chr(ord("A") + i), "text": t.strip(), "is_correct": False})
-    ca = _letter(rec.get("correct_answer"))
-    for c in choices:
-        c["is_correct"] = c["letter"] == ca
-    return ParsedQuestion(
-        section=rec.get("section") or "",
-        question_number=str(rec.get("question_number") or ""),
-        passage=text,
-        stem="",
-        choices=choices,
-        correct_letter=ca,
-        student_letter=_letter((rec.get("my_answer") or "").split(";")[0]),
-        rationale=rec.get("explanation") or "",
-    )
 
 
 # --------------------------------------------------------------- qbank -----
