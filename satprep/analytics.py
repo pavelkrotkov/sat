@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 
 from . import config
 from .corpus.tags import tags_by_question
+from .training.attempt_evidence import diagnosed_attempts
 from .training.weakness import cached_profile, ensure_current, risk_scores
 
 
@@ -71,35 +72,33 @@ def tag_accuracy(conn) -> list[dict]:
 def high_value_misconceptions(conn) -> list[dict]:
     """wrong+confident / repeated wrong tags / slow-wrong / repeated 2-choice."""
     rows = conn.execute(
-        """SELECT q.id, q.stem, q.official_skill,
-                  a.chosen_letter, q.correct_letter, a.confidence, a.time_ms,
-                  GROUP_CONCAT(DISTINCT et.tag) AS error_tags
+        """SELECT a.question_id, q.stem, q.official_skill,
+                  a.chosen_letter, q.correct_letter, a.error_tags
            FROM attempts a
            JOIN questions q ON q.id=a.question_id
-           LEFT JOIN student_error_tags et ON et.question_id=q.id
            WHERE a.correct=0 AND (a.mode != 'historical')
-           GROUP BY a.id ORDER BY a.confidence DESC LIMIT 50"""
+           ORDER BY a.confidence DESC, a.id LIMIT 50"""
     ).fetchall()
     hist_rows = conn.execute(
-        """SELECT q.id, q.stem, q.official_skill, a.chosen_letter, q.correct_letter,
-                  NULL AS confidence, NULL AS time_ms, NULL AS error_tags
+        """SELECT a.question_id, q.stem, q.official_skill, a.chosen_letter, q.correct_letter,
+                  a.error_tags
            FROM attempts a JOIN questions q ON q.id=a.question_id
            WHERE a.correct=0 AND a.mode='historical' LIMIT 200"""
     ).fetchall()
     out = []
     seen_ids = set()
-    for r in rows + hist_rows:
-        if r["id"] in seen_ids:
+    for r, tags in diagnosed_attempts(conn, rows + hist_rows):
+        if r["question_id"] in seen_ids:
             continue
-        seen_ids.add(r["id"])
+        seen_ids.add(r["question_id"])
         out.append(
             {
-                "question_id": r["id"],
+                "question_id": r["question_id"],
                 "stem_excerpt": (r["stem"] or "")[:140],
                 "skill": r["official_skill"],
                 "chosen": r["chosen_letter"],
                 "key": r["correct_letter"],
-                "error_tags": (r["error_tags"] or "").split(",") if r["error_tags"] else [],
+                "error_tags": tags,
             }
         )
     return out[:20]
