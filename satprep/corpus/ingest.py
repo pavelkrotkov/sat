@@ -18,6 +18,7 @@ from pathlib import Path
 from .. import config
 from ..clock import utc_now
 from . import fingerprint as fpmod
+from .identity import match_question
 from .parse_snapshot import ParsedQuestion, parse_snapshot
 from .qbank_fetch import insert_qbank_row
 from .repair import merge_fields
@@ -118,15 +119,13 @@ def _insert_bluebook_question(conn, rec: dict, merged: dict, fp: str, snap_path:
 def _bluebook_question_id(
     conn, rec: dict, merged: dict, fp: str, snap_path: str, stats: dict
 ) -> int:
-    existing = conn.execute("SELECT id FROM questions WHERE fingerprint=?", (fp,)).fetchone()
     occurrence = conn.execute(
         "SELECT question_id FROM bluebook_occurrences WHERE bluebook_uid=?",
         (rec.get("uid") or "",),
     ).fetchone()
     if occurrence is not None and occurrence["question_id"] is not None:
-        if existing and existing["id"] != occurrence["question_id"]:
-            stats["skipped_existing"] += 1
         return occurrence["question_id"]
+    existing = match_question(conn, merged, fp)
     if existing:
         stats["skipped_existing"] += 1
         return existing["id"]
@@ -159,6 +158,7 @@ def _record_bluebook_attempt(
 
 
 def _upsert_bluebook_occurrence(conn, rec: dict, fp: str, qid: int, stats: dict) -> None:
+    conn.execute("UPDATE questions SET pool='historical', is_new_bank=0 WHERE id=?", (qid,))
     conn.execute(
         """INSERT INTO bluebook_occurrences
              (bluebook_uid, test_name, module, question_number, subject,

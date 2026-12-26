@@ -57,16 +57,15 @@ def _question_line(conn, question: Question) -> dict:
     # standalone archive stays faithful. Optional field: v1 archives without
     # it still restore (occurrences are reconstructible from provenance when
     # they carry fresh fingerprints, but deduplicated ones are not).
-    if question.source == "bluebook_test":
-        occ = conn.execute(
-            """SELECT bluebook_uid, test_name, module, question_number, subject,
-                      fingerprint, answer_status, scraped_at
-               FROM bluebook_occurrences WHERE question_id=?
-               ORDER BY bluebook_uid""",
-            (question.id,),
-        ).fetchall()
-        if occ:
-            line["occurrences"] = [dict(r) for r in occ]
+    occ = conn.execute(
+        """SELECT bluebook_uid, test_name, module, question_number, subject,
+                  fingerprint, answer_status, scraped_at
+           FROM bluebook_occurrences WHERE question_id=?
+           ORDER BY bluebook_uid""",
+        (question.id,),
+    ).fetchall()
+    if occ:
+        line["occurrences"] = [dict(r) for r in occ]
     return line
 
 

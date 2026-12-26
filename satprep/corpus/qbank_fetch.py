@@ -29,6 +29,7 @@ from .. import config
 from ..clock import utc_now
 from ..config import SKILL_TO_DOMAIN
 from . import fingerprint as fpmod
+from .identity import match_question
 
 BASE = "https://qbank-api.collegeboard.org/msreportingquestionbank-prod/questionbank"
 SAT_RW_ASMT = 99  # SAT
@@ -446,21 +447,24 @@ def _backfill_media(conn, table_id: int, existing: sqlite3.Row, media: tuple) ->
 
 
 def _reconcile_choice_less(
-    conn, table_id: int, row: dict, existing: sqlite3.Row, choices: list, media: tuple
+    conn, table_id: int, row: dict, existing: sqlite3.Row, fp: str, media: tuple
 ) -> str:
-    _images, _visuals, _images_json, _visuals_json = media
+    # Preserve opaque archive keys; only replace a derived empty-choice key.
+    if existing["fingerprint"] != fpmod.fingerprint(row["passage"], row["stem"], []):
+        fp = existing["fingerprint"]
     skill = existing["official_skill"] or row.get("skill", "")
     domain = SKILL_TO_DOMAIN.get(skill, "") if skill else ""
     difficulty = (row.get("difficulty") or "").strip().lower()
     conn.execute(
-        """UPDATE questions SET choices_json=?, correct_letter=?,
+        """UPDATE questions SET fingerprint=?, choices_json=?, correct_letter=?,
                difficulty=CASE WHEN ?!='' THEN ? ELSE difficulty END,
                official_skill=?, official_domain=?,
                skill_source=CASE WHEN ?!='' THEN 'reconciled' ELSE skill_source END,
                rationale=CASE WHEN rationale='' THEN ? ELSE rationale END
            WHERE id=?""",
         (
-            json.dumps(choices),
+            fp,
+            json.dumps(row["choices"]),
             row["correct"],
             difficulty,
             difficulty,
@@ -502,29 +506,6 @@ def _reconcile_duplicate_metadata(
     )
     _backfill_media(conn, table_id, existing, media)
     return "duplicate"
-
-
-def _reconcile_existing_qbank(
-    conn, row: dict, existing: sqlite3.Row, choices: list, media: tuple
-) -> str:
-    if existing["choices_json"] == "[]" and choices:
-        return _reconcile_choice_less(conn, existing["id"], row, existing, choices, media)
-    return _reconcile_duplicate_metadata(conn, existing["id"], row, existing, media)
-
-
-def _external_qbank_row(conn, external_id: str) -> sqlite3.Row | None:
-    if not external_id:
-        return None
-    return conn.execute(
-        """SELECT id, choices_json, images_json, visuals_json, official_skill, difficulty, pool
-          FROM questions
-          WHERE active=1
-            AND source='college_board_question_bank'
-            AND json_valid(provenance_json)
-            AND json_extract(provenance_json, '$.external_id')=?
-          ORDER BY id DESC""",
-        (external_id,),
-    ).fetchone()
 
 
 def _insert_new_qbank_row(
@@ -580,24 +561,12 @@ def insert_qbank_row(conn, row: dict, batch: str) -> str:
     images = row.get("images") or []
     visuals = row.get("visuals") or []
     media = (images, visuals, json.dumps(images), json.dumps(visuals))
-    exists = conn.execute(
-        "SELECT id, choices_json, images_json, visuals_json, official_skill, difficulty, pool FROM questions WHERE fingerprint=?",
-        (fp,),
-    ).fetchone()
-    if exists:
-        return _reconcile_existing_qbank(conn, row, exists, choices, media)
-    ext_row = _external_qbank_row(conn, row.get("ext_id", ""))
-    if ext_row is not None:
-        return _reconcile_existing_qbank(conn, row, ext_row, choices, media)
-    loose = fpmod.fingerprint_loose(row["passage"], row["stem"])
-    for cand in conn.execute(
-        """SELECT id, passage, stem, official_skill, choices_json, images_json, visuals_json FROM questions
-         WHERE active=1 AND choices_json='[]'"""
-    ).fetchall():
-        if fpmod.fingerprint_loose(cand["passage"], cand["stem"]) != loose:
-            continue
-        return _reconcile_existing_qbank(conn, row, cand, choices, media)
-    return _insert_new_qbank_row(conn, row, batch, fp, choices, media)
+    existing = match_question(conn, row, fp)
+    if not existing:
+        return _insert_new_qbank_row(conn, row, batch, fp, choices, media)
+    if existing["choices_json"] == "[]":
+        return _reconcile_choice_less(conn, existing["id"], row, existing, fp, media)
+    return _reconcile_duplicate_metadata(conn, existing["id"], row, existing, media)
 
 
 def known_external_ids(conn) -> set[str]:
