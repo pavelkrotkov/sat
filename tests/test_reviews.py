@@ -198,6 +198,8 @@ def test_edit_changes_fields_and_logs(db):
     rev = _draft(db)
     edited = edit_review(db, rev.id, correct_reasoning="new reasoning", actor="c", reason="improve")
     assert edited.correct_reasoning == "new reasoning"
+    assert edited.kb_tactic_refs == rev.kb_tactic_refs
+    assert edited.state == DRAFT
     notes = json.loads(edited.provenance_json)
     assert any(e.get("type") == "edit" for e in notes["edits"])
 
@@ -404,8 +406,10 @@ def test_edit_rejected_review_is_blocked(db):
     """A rejected review is terminal and cannot be edited."""
     rev = _draft(db)
     transition(db, rev.id, REJECTED, reason="not useful", actor="t")
+    before = get_review(db, rev.id)
     with pytest.raises(ReviewStateError):
         edit_review(db, rev.id, exact_failure="rewrite", actor="bob", reason="tidy-up")
+    assert get_review(db, rev.id) == before
 
 
 def test_edit_stale_review_is_blocked(db):
@@ -413,8 +417,10 @@ def test_edit_stale_review_is_blocked(db):
     rev = _draft(db)
     db.execute("UPDATE questions SET fingerprint='fp-2' WHERE id=1")
     db.commit()
+    before = get_review(db, rev.id)
     with pytest.raises(ReviewStateError):
         edit_review(db, rev.id, exact_failure="tidy", actor="bob", reason="improve")
+    assert get_review(db, rev.id) == before
 
 
 def test_edit_approved_review_transitions_to_edited(db):
@@ -422,9 +428,26 @@ def test_edit_approved_review_transitions_to_edited(db):
     rev = _draft(db)
     transition(db, rev.id, APPROVED, reason="initial", actor="alice")
     edited = edit_review(
-        db, rev.id, exact_failure="new failure text", actor="bob", reason="clearer"
+        db, rev.id, exact_failure="new failure", kb_tactic_refs=None, actor="bob", reason="clearer"
     )
     assert edited.state == EDITED
+    assert edited.kb_tactic_refs == rev.kb_tactic_refs
+
+
+def test_clear_tactic_refs_matches_audit_and_is_idempotent(db, monkeypatch):
+    monkeypatch.setattr("satprep.reviews.utc_now", lambda: "2026-01-01T00:00:00Z")
+    rev = _draft(db)
+    transition(db, rev.id, APPROVED, reason="initial", actor="alice")
+    edit_review(db, rev.id, kb_tactic_refs=[], actor="bob", reason="irrelevant")
+    stored = get_review(db, rev.id)
+    assert stored.state == EDITED
+    assert stored.kb_tactic_refs == []
+    event = json.loads(stored.provenance_json)["edits"][-1]
+    assert (event["type"], event["actor"], event["reason"]) == ("edit", "bob", "irrelevant")
+    assert event["changes"] == {"kb_tactic_refs": {"from": rev.kb_tactic_refs, "to": []}}
+    monkeypatch.setattr("satprep.reviews.utc_now", lambda: "2026-01-02T00:00:00Z")
+    edit_review(db, rev.id, kb_tactic_refs=[], exact_failure="")
+    assert get_review(db, rev.id) == stored
 
 
 def test_delete_review_writes_tombstone(db):
@@ -450,18 +473,23 @@ def test_delete_review_writes_tombstone(db):
     )
 
 
-def test_upsert_draft_merges_prior_edits_and_keeps_first_generated_at(db):
+def test_upsert_draft_merges_prior_edits_and_keeps_first_generated_at(db, monkeypatch):
     """Regeneration preserves creation time and prior audit entries."""
+    start = "2026-01-01T00:00:00Z"
+    later = "2026-01-02T00:00:00Z"
+    monkeypatch.setattr("satprep.reviews.utc_now", lambda: start)
     first = _draft(db)
-    original_notes = json.loads(first.provenance_json)
-    original_first = original_notes["first_generated_at"]
+    edited = edit_review(db, first.id, tested_task="revision", actor="bob", reason="clarify")
+    prior = json.loads(edited.provenance_json)["edits"]
+    monkeypatch.setattr("satprep.reviews.utc_now", lambda: later)
     second = _draft(db)
     notes = json.loads(second.provenance_json)
-    assert notes["first_generated_at"] == original_first
-    # The new generation appended a 'regenerate' entry; the prior
-    # state is preserved (no edits were ever made, so the array is
-    # just the regenerate marker).
-    assert any(e.get("type") == "regenerate" for e in notes["edits"])
+    assert second.id == first.id
+    assert second.created_at == first.created_at == start
+    assert notes["first_generated_at"] == start
+    assert notes["edits"][:-1] == prior
+    assert notes["edits"][-1]["type"] == "regenerate"
+    assert notes["edits"][-1]["at"] == second.updated_at == later
 
 
 def test_list_reviews_default_includes_stale(db):
