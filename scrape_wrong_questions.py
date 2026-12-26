@@ -45,6 +45,7 @@ LOG = logging.getLogger("sat_wrong_questions")
 
 DEFAULT_START_URL = "https://mypractice.collegeboard.org/"
 DEFAULT_TIMEOUT_MS = 15_000
+_ROW_ANSWER = re.compile(r"\b([A-H]);\s*(correct|incorrect)\b", re.IGNORECASE)
 MAX_BACK_ATTEMPTS = 3
 _JS_NORMALIZE = 'const normalize = (text) => (text || "").replace(/\\\\s+/g, " ").trim();'
 STOP_WORDS = {
@@ -596,34 +597,23 @@ def _normalize_review_status_data(data: dict[str, Any], structured: dict[str, An
     status_text = normalize_space(data.get("status_text"))
     status_kind = normalize_space(data.get("status_kind"))
     if status_kind not in {"Correct", "Incorrect"}:
-        lowered_status = status_text.lower()
-        if re.search(r"\bincorrect\b", lowered_status):
-            status_kind = "Incorrect"
-        elif re.search(r"\bcorrect\b", lowered_status):
-            status_kind = "Correct"
-        else:
-            status_kind = ""
+        marker = re.search(
+            r"(?:^|[.!;:]\s*|\b(?:is|was)\s+)(incorrect|correct)(?=[.!;:]|$)",
+            status_text,
+            re.IGNORECASE,
+        )
+        status_kind = marker.group(1).capitalize() if marker else ""
     if status_kind:
         structured["answer_status"] = status_kind
-    if status_text:
-        selected_match = re.search(
-            r"You selected answer\s+([A-H])", status_text, flags=re.IGNORECASE
-        )
-        correct_match = re.search(r"correct answer is\s+([A-H])", status_text, flags=re.IGNORECASE)
-        if selected_match:
-            suffix = "Correct" if status_kind == "Correct" else "Incorrect"
-            structured["my_answer"] = f"{selected_match.group(1).upper()}; {suffix}"
-        if correct_match:
-            structured["correct_answer"] = correct_match.group(1).upper()
-        if (
-            status_kind == "Correct"
-            and not structured.get("my_answer")
-            and structured.get("correct_answer")
-        ):
-            structured["my_answer"] = f"{structured['correct_answer']}; Correct"
-    correct_choice = normalize_space(data.get("correct_choice_letter"))
-    if correct_choice and not structured.get("correct_answer"):
-        structured["correct_answer"] = correct_choice
+    selected = re.search(r"You selected answer\s+([A-H])\b", status_text, re.IGNORECASE)
+    if selected:
+        letter = selected.group(1).upper()
+        structured["my_answer"] = f"{letter}; {status_kind}" if status_kind else letter
+    key = re.search(r"\bcorrect answer is\s+([A-H])\b", status_text, re.IGNORECASE)
+    if key:
+        structured["correct_answer"] = key.group(1).upper()
+    elif choice := normalize_space(data.get("correct_choice_letter")):
+        structured["correct_answer"] = choice
 
 
 def _normalize_review_structured_data(data: dict[str, Any]) -> dict[str, Any]:
@@ -639,6 +629,10 @@ class ReviewParser:
     ) -> tuple[dict[str, Any], str]:
         structured = self.extract_review_structured_data(container)
         merged = {**row_meta, **structured}
+        if not structured.get("answer_status") and _ROW_ANSWER.fullmatch(
+            normalize_space(row_meta.get("my_answer"))
+        ):
+            merged["my_answer"] = row_meta["my_answer"]
         text_payload = ""
         if self.review_parse_needs_fallback(merged):
             text_payload = self.extract_visible_text(container)
@@ -2033,9 +2027,7 @@ class SatBluebookScraper:
         my_answer = ""
         answer_status = ""
         for value in values:
-            match = re.search(
-                r"^([A-H]);\s*(correct|incorrect)$", value.strip(), flags=re.IGNORECASE
-            )
+            match = _ROW_ANSWER.fullmatch(value.strip())
             if match:
                 my_answer = f"{match.group(1).upper()}; {match.group(2).capitalize()}"
                 answer_status = match.group(2).capitalize()
@@ -2528,6 +2520,18 @@ def load_records_from_json(json_path: Path) -> dict[str, dict[str, Any]]:
     return {item["uid"]: item for item in payload if isinstance(item, dict) and item.get("uid")}
 
 
+def _snapshot_metadata(record: dict[str, Any]) -> dict[str, Any]:
+    # Older exports inferred both verdict fields from key prose. Only the raw row is evidence.
+    row = _ROW_ANSWER.search(normalize_space(record.get("source_row_text")))
+    if row:
+        status = row[2].capitalize()
+        return {**record, "my_answer": f"{row[1].upper()}; {status}", "answer_status": status}
+    answer = normalize_space(record.get("my_answer"))
+    if "correct" in answer.lower():
+        answer = ""
+    return {**record, "my_answer": answer, "answer_status": ""}
+
+
 def rehydrate_records_from_snapshots(args: argparse.Namespace, outputs: OutputManager) -> None:
     pending = [
         record
@@ -2551,10 +2555,8 @@ def rehydrate_records_from_snapshots(args: argparse.Namespace, outputs: OutputMa
                     continue
                 html_fragment = html_path.read_text(encoding="utf-8", errors="ignore")
                 page.evaluate("(html) => { document.body.innerHTML = html; }", html_fragment)
-                merged, _text_payload = parser.parse_container(page.locator("body"), record)
-                for key, value in merged.items():
-                    if value:
-                        record[key] = value
+                merged, _ = parser.parse_container(page.locator("body"), _snapshot_metadata(record))
+                record.update(merged)
         finally:
             page.close()
             browser.close()
