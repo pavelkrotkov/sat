@@ -133,6 +133,20 @@ def export_corpus(conn, out_path: Path | None = None) -> Path:
     return out_path
 
 
+def resolve_archive_path(archive_path: str | Path | None) -> Path:
+    exports = config.REPO_ROOT / "exports"
+    default = exports / f"corpus-v{ARCHIVE_VERSION}.jsonl"
+    path = default if archive_path is None else Path(archive_path)
+    if path.is_file():
+        return path
+    if archive_path is None:
+        for version in LEGACY_ARCHIVE_VERSIONS:
+            legacy = exports / f"corpus-v{version}.jsonl"
+            if legacy.is_file():
+                return legacy
+    raise FileNotFoundError(f"No archive at {path}")
+
+
 def restore_corpus(conn, archive_path: Path | None = None) -> dict:
     """Rebuild question content + tags from a JSONL archive. Idempotent.
 
@@ -141,37 +155,10 @@ def restore_corpus(conn, archive_path: Path | None = None) -> dict:
     aborts the whole restore; `db_context` rolls the caller's transaction
     back, so a half-applied archive is never left behind.
     """
-    archive_path = (
-        Path(archive_path)
-        if archive_path
-        else config.REPO_ROOT / "exports" / f"corpus-v{ARCHIVE_VERSION}.jsonl"
-    )
-    if not archive_path.exists():
-        # Round-3 finding: an upgraded host has only the pre-visuals v1
-        # archive file; the default path must fall back to it so `satprep
-        # restore` keeps working after the v1->v2 bump.
-        legacy = config.REPO_ROOT / "exports" / f"corpus-v{min(LEGACY_ARCHIVE_VERSIONS)}.jsonl"
-        if legacy.exists():
-            archive_path = legacy
-        else:
-            raise FileNotFoundError(f"No archive at {archive_path}")
+    archive_path = resolve_archive_path(archive_path)
     stats = {"lines": 0, "restored": 0, "duplicates": 0, "invalid": 0}
     _restore_lines(conn, archive_path, stats)
     return stats
-
-
-def _validate_archive_version(archive_path: Path) -> None:
-    head = next(
-        (line for line in archive_path.read_text(encoding="utf-8").splitlines() if line.strip()),
-        "",
-    )
-    if head:
-        v = json.loads(head).get("_v")
-        if v not in (ARCHIVE_VERSION, *LEGACY_ARCHIVE_VERSIONS):
-            raise ValueError(
-                f"Archive schema v{v} unsupported by this build (expects v{ARCHIVE_VERSION}); "
-                f"upgrade satprep or use the matching release."
-            )
 
 
 def _restore_record(conn, rec: dict, stats: dict) -> None:
@@ -246,7 +233,6 @@ def _restore_record(conn, rec: dict, stats: dict) -> None:
 
 
 def _restore_lines(conn, archive_path: Path, stats: dict) -> None:
-    _validate_archive_version(archive_path)
     for line_no, line in enumerate(archive_path.read_text(encoding="utf-8").splitlines(), 1):
         line = line.strip()
         if not line:
@@ -259,4 +245,11 @@ def _restore_lines(conn, archive_path: Path, stats: dict) -> None:
         if not isinstance(rec, dict):
             stats["invalid"] += 1
             continue
+        version = rec.get("_v")
+        if version not in (ARCHIVE_VERSION, *LEGACY_ARCHIVE_VERSIONS):
+            raise ValueError(
+                f"{archive_path.name}:{line_no}: Archive schema v{version} unsupported "
+                f"by this build (expects v{ARCHIVE_VERSION}); "
+                "upgrade satprep or use the matching release."
+            )
         _restore_record(conn, rec, stats)

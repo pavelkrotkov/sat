@@ -104,6 +104,11 @@ def test_old_wrong_due_needs_a_previous_miss():
     assert not eligible_for("old_wrong_due", fresh, WEAKNESS, NOW)
 
 
+def test_unscheduled_miss_with_existing_state_is_due():
+    missed = cand(1, pool="historical", hist_correct=0, state={"due_at": None})
+    assert eligible_for("old_wrong_due", missed, WEAKNESS, NOW)
+
+
 def test_old_correct_transfer_needs_a_still_weak_tag():
     """A question answered correctly is only worth re-testing if the reasoning
     it exercises is still shaky."""

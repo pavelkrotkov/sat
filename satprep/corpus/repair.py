@@ -41,118 +41,15 @@ from __future__ import annotations
 
 import json
 import logging
-import re
-from pathlib import Path
 
 from .. import config
 from ..clock import utc_now
 from . import fingerprint as fpmod
-from .parse_snapshot import ParsedQuestion, parse_snapshot
+from .bluebook import historical_correctness, interpret
+from .bluebook import merge_fields as merge_fields
 from .tagger import diagnose_attempt
 
 LOG = logging.getLogger("satprep.repair")
-
-
-# --------------------------------------------------------------------- merge -
-
-
-def _letter(value: str | None) -> str:
-    """Extract an answer letter; labels like 'Correct Answer: B' yield B."""
-    if not value:
-        return ""
-    matches = re.findall(r"(?:^|[^A-Za-z])([A-H])(?:[^A-Za-z]|$)", str(value).upper())
-    return matches[-1] if matches else ""
-
-
-def _status_of(rec: dict) -> tuple[str, str]:
-    """Return (student_letter, correct_letter) preferring snapshot data."""
-    my = rec.get("my_answer") or ""
-    student = (
-        _letter(my.split(";")[0])
-        if ";" in my
-        else (_letter(my) if "correct" not in my.lower() else "")
-    )
-    correct = _letter(rec.get("correct_answer"))
-    return student, correct
-
-
-def merge_fields(parsed, rec: dict) -> tuple[dict, list[str]]:
-    """Merge parsed-snapshot fields with the JSON record independently.
-
-    Snapshot wins per field; JSON fills gaps. Returns the merged field dict
-    plus audit warnings naming every field that is missing from BOTH sources
-    (a genuinely unavailable field, reported rather than silently dropped).
-    """
-    warnings: list[str] = []
-
-    passage = parsed.passage or rec.get("question_text") or ""
-    stem = parsed.stem or ""
-    correct_letter = parsed.correct_letter or _status_of(rec)[1]
-    student_letter = parsed.student_letter or _status_of(rec)[0]
-    # Choices seen per-component so the JSON fallback marks the key (T8).
-    choices = list(parsed.choices) or _json_choices(rec, correct_letter)
-    rationale = parsed.rationale or rec.get("explanation") or ""
-    images = rec.get("images") or []
-
-    if not choices:
-        warnings.append("no answer choices in snapshot or JSON record")
-    if not correct_letter:
-        warnings.append("no answer key in snapshot or JSON record")
-    if not rationale:
-        warnings.append("no rationale in snapshot or JSON record")
-    if not stem:
-        warnings.append("no stem in snapshot or JSON record")
-    if not passage:
-        warnings.append("no passage in snapshot or JSON record")
-
-    return {
-        "passage": passage,
-        "stem": stem,
-        "choices": choices,
-        "correct_letter": correct_letter,
-        "student_letter": student_letter,
-        "rationale": rationale,
-        "images": images,
-    }, warnings
-
-
-def _json_choices(rec: dict, correct_letter: str = "") -> list[dict]:
-    """Choices from the JSON record's answer_choices list (best effort).
-
-    The scraper stores choices as "A. text" strings when the structured
-    extraction ran; the JSON fallback path in ingest historically produced
-    {letter, text, is_correct} dicts from the raw answer_choices. Handle
-    both shapes and mark the key from ``correct_letter`` so a recovered
-    choice list never carries a valid ``correct_letter`` while ``is_correct``
-    is false on every option.
-    """
-    raw = rec.get("answer_choices") or []
-    choices: list[dict] = []
-    for i, item in enumerate(raw):
-        letter = chr(ord("A") + i)
-        if isinstance(item, dict):
-            letter = str(item.get("letter") or letter)
-            text = str(item.get("text") or "")
-        else:
-            text = str(item)
-            m = re.match(r"^\s*\(?([A-H])[\.\)]\s*(.*)$", text)
-            if m:
-                letter = m.group(1)
-                text = m.group(2)
-        text = text.strip()
-        if text:
-            choices.append(
-                {
-                    "letter": letter,
-                    "text": text,
-                    "is_correct": letter.strip().upper()
-                    == str(correct_letter or "").strip().upper(),
-                }
-            )
-    return choices
-
-
-# ---------------------------------------------------------------- repair -----
 
 
 def _new_repair_stats() -> dict:
@@ -181,22 +78,14 @@ def _historical_uid_map(conn) -> dict[str, int]:
     return uid_to_qid
 
 
-def _load_snapshot(rec: dict, stats: dict) -> tuple[ParsedQuestion | None, str]:
+def _decode_record(rec: dict, stats: dict) -> tuple[dict, str]:
+    merged, warnings, path, status = interpret(rec)
+    if status != "failed":
+        stats[f"snapshots_{status}"] += 1
     uid = rec.get("uid") or ""
-    snap_path = rec.get("html_snapshot_path") or ""
-    snap_file = Path(snap_path)
-    if not snap_file.is_absolute():
-        snap_file = config.REPO_ROOT / snap_path
-    if not snap_path or not snap_file.exists():
-        stats["snapshots_missing"] += 1
-        return None, snap_path
-    try:
-        parsed = parse_snapshot(snap_file.read_text(errors="ignore"))
-    except Exception:
-        LOG.warning("parse failed for %s", uid)
-        return None, snap_path
-    stats["snapshots_parsed"] += 1
-    return parsed, snap_path
+    stats["warnings"].extend(f"{uid}: {warning}" for warning in warnings)
+    stats["fields_warned"] += len(warnings)
+    return merged, path
 
 
 def _resolve_question_id(
@@ -246,10 +135,7 @@ def _repair_record(conn, rec: dict, stats: dict, uid_to_qid: dict[str, int]) -> 
         return
     stats["records"] += 1
     uid = rec.get("uid") or ""
-    parsed, snap_path = _load_snapshot(rec, stats)
-    merged, warnings = merge_fields(parsed, rec) if parsed else _merge_json_only(rec)
-    stats["warnings"].extend(f"{uid}: {warning}" for warning in warnings)
-    stats["fields_warned"] += len(warnings)
+    merged, snap_path = _decode_record(rec, stats)
     if not merged["correct_letter"]:
         stats["warnings"].append(f"{uid}: no answer key; skipped")
         return
@@ -285,17 +171,6 @@ def repair_bluebook(conn) -> dict:
         _repair_record(conn, rec, stats, uid_to_qid)
     stats["duplicate_placements"] = _count_duplicate_placements(conn)
     return stats
-
-
-def _merge_json_only(rec: dict) -> tuple[dict, list[str]]:
-    """Merge path when no snapshot exists: JSON record only."""
-    parsed = ParsedQuestion()
-    parsed.passage = rec.get("question_text") or ""
-    parsed.choices = _json_choices(rec, _status_of(rec)[1])
-    parsed.correct_letter = _status_of(rec)[1]
-    parsed.student_letter = _status_of(rec)[0]
-    parsed.rationale = rec.get("explanation") or ""
-    return merge_fields(parsed, rec)
 
 
 def _insert_question(conn, rec: dict, merged: dict, fp: str, uid: str, snap_path: str) -> int:
@@ -417,7 +292,7 @@ def _ensure_historical_attempt(conn, qid: int, rec: dict, merged: dict) -> None:
     repair case is a mobile wrong attempt whose original ingest could not
     call ``diagnose_attempt`` because the question had no choices.
     """
-    correctness = _historical_correctness(rec)
+    correctness = historical_correctness(rec)
     session_key = f"hist:{rec.get('uid')}"
     seen = conn.execute("SELECT 1 FROM attempts WHERE session_id=?", (session_key,)).fetchone()
     if correctness is not None and not seen:
@@ -445,19 +320,6 @@ def _ensure_historical_attempt(conn, qid: int, rec: dict, merged: dict) -> None:
         diagnose_attempt(
             conn, qid, merged["choices"], merged["correct_letter"], merged["student_letter"]
         )
-
-
-def _historical_correctness(rec: dict) -> int | None:
-    """Correctness from the record; never fabricated from bare right/wrong."""
-    status = rec.get("answer_status")
-    if status in ("Correct", "Incorrect"):
-        return 1 if status == "Correct" else 0
-    my = (rec.get("my_answer") or "").lower()
-    if "incorrect" in my:
-        return 0
-    if "correct" in my and rec.get("correct_answer"):
-        return 1
-    return None
 
 
 def _count_duplicate_placements(conn) -> int:

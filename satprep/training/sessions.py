@@ -12,6 +12,7 @@ from ..corpus.questions import load, load_many
 from ..corpus.tagger import diagnose_attempt
 from ..corpus.tags import tags_by_question
 from ..ids import opaque_id
+from .attempt_evidence import diagnosed_attempts
 from .sampler import persist_session, select_drill
 from .spacing import update_after_attempt
 from .weakness import compute_weakness
@@ -273,33 +274,25 @@ def complete_session(conn, session_id: str) -> dict:
 def review_payload(conn, session_id: str) -> list[dict]:
     """Rich per-question review for incorrect or low-confidence answers."""
     rows = conn.execute(
-        "SELECT * FROM attempts WHERE session_id=? ORDER BY id", (session_id,)
-    ).fetchall()
-    questions = load_many(conn, {r["question_id"] for r in rows})
-    tags_by_q = tags_by_question(conn, {r["question_id"] for r in rows})
-    err_rows = conn.execute(
-        """SELECT et.question_id, et.tag FROM student_error_tags et
-           JOIN attempts a ON a.question_id=et.question_id WHERE a.session_id=?""",
+        """SELECT * FROM attempts WHERE session_id=? AND (correct=0 OR confidence<=2)
+           ORDER BY id""",
         (session_id,),
     ).fetchall()
-    errs_by_q: dict[int, list[str]] = {}
-    for r in err_rows:
-        errs_by_q.setdefault(r["question_id"], []).append(r["tag"])
+    qids = {r["question_id"] for r in rows}
+    questions = load_many(conn, qids)
+    tags_by_q = tags_by_question(conn, qids)
 
     out = []
-    for r in rows:
-        needs_review = (not r["correct"]) or r["confidence"] <= 2
-        if not needs_review:
-            continue
+    for r, diagnosis in diagnosed_attempts(conn, rows):
         question = questions[r["question_id"]]
         tags = tags_by_q.get(r["question_id"], [])
-        trap_tags = errs_by_q.get(r["question_id"], []) or _infer_trap(tags)
+        trap_tags = diagnosis or _infer_trap(tags)
         lesson = next((config.TAG_LESSONS[t] for t in trap_tags if t in config.TAG_LESSONS), "")
         skeleton = _logical_skeleton(question.passage)
         ctx = _question_context(question)
         ctx["chosen_letter"] = r["chosen_letter"]
         ctx["key_letter"] = question.correct_letter
-        ctx["visuals"] = [dict(v) for v in question.visuals]
+
         out.append(
             {
                 "question": ctx,

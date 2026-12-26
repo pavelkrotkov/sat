@@ -1,5 +1,10 @@
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+
+import pytest
 from conftest import add_question
 
+from satprep import config
 from satprep.training.sampler import select_drill
 
 
@@ -92,11 +97,32 @@ def test_transfer_mode_excludes_previously_wrong(db):
     assert not ids & wrong_ids, "transfer drill must not serve memorized errors"
 
 
-def test_error_clinic_prefers_due_errors(db):
-    conn = _seed(db)
-    plan = select_drill(conn, "error_clinic", count=8, seed="e")
-    buckets = {i["bucket"] for i in plan["items"]}
-    assert "old_wrong_due" in buckets
+def test_due_bonus_starts_at_due_at(db):
+    conn = _seed(db, n_hist_wrong=1, n_hist_right=0, n_fresh=0)
+    due = datetime(2026, 8, 26, 12, tzinfo=UTC)
+    conn.execute("UPDATE question_state SET due_at=?", (due.isoformat(),))
+
+    def item(now):
+        return select_drill(conn, "error_clinic", count=1, seed="fixed", now=now)["items"][0]
+
+    early = item(due - timedelta(seconds=1))
+    ready = item(due)
+    reason = "due-for-review-previously-wrong"
+    assert early["bucket"] == "best_available"
+    assert reason not in dict(early["why"])
+    assert ready["bucket"] == "old_wrong_due"
+    assert dict(ready["why"])[reason] == config.W_DUE_INCORRECT
+    assert ready["weight"] - early["weight"] == pytest.approx(config.W_DUE_INCORRECT)
+
+
+def test_error_clinic_fills_fresh_slots_from_history(db):
+    # The 8+2 mix requests fresh items but the historical-only query cannot supply them.
+    conn = _seed(db, n_hist_wrong=20, n_hist_right=0, n_fresh=20)
+    items = select_drill(conn, "error_clinic", count=10, seed="fixed")["items"]
+    assert Counter(i["bucket"] for i in items) == {"old_wrong_due": 8, "best_available": 2}
+    historical = {r[0] for r in conn.execute("SELECT id FROM questions WHERE pool='historical'")}
+    assert all(i["question_id"] in historical for i in items)
+    assert all("due-for-review-previously-wrong" in dict(i["why"]) for i in items)
 
 
 def test_exposure_penalty_demotes_seen_questions(db):
