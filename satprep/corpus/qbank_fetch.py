@@ -29,7 +29,7 @@ from .. import config
 from ..clock import utc_now
 from ..config import SKILL_TO_DOMAIN
 from . import fingerprint as fpmod
-from .identity import match_question
+from .identity import match_question, storage_key
 
 BASE = "https://qbank-api.collegeboard.org/msreportingquestionbank-prod/questionbank"
 SAT_RW_ASMT = 99  # SAT
@@ -459,18 +459,18 @@ def _reconcile_choice_less(
         """UPDATE questions SET fingerprint=?, choices_json=?, correct_letter=?,
                difficulty=CASE WHEN ?!='' THEN ? ELSE difficulty END,
                official_skill=?, official_domain=?,
-               skill_source=CASE WHEN ?!='' THEN 'reconciled' ELSE skill_source END,
+               skill_source=CASE WHEN official_skill='' AND ?!='' THEN 'reconciled' ELSE skill_source END,
                rationale=CASE WHEN rationale='' THEN ? ELSE rationale END
            WHERE id=?""",
         (
-            fp,
+            storage_key(conn, fp),
             json.dumps(row["choices"]),
             row["correct"],
             difficulty,
             difficulty,
             skill,
             domain,
-            existing["official_skill"] == "" and bool(skill),
+            skill,
             row.get("rationale", ""),
             table_id,
         ),
@@ -522,7 +522,7 @@ def _insert_new_qbank_row(
            pool, seen_benchmark, is_new_bank, import_batch, imported_at, provenance_json)
           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,1,?,?,?)""",
         (
-            fingerprint,
+            storage_key(conn, fingerprint),
             "college_board_question_bank",
             batch,
             row.get("ext_id", ""),

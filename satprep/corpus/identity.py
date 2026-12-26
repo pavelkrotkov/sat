@@ -44,8 +44,20 @@ def _unique_text_match(conn, incoming: dict, fp: str) -> sqlite3.Row | None:
     return match
 
 
+def storage_key(conn, fp: str) -> str:
+    # Fingerprints are globally unique, even for immutable inactive rows.
+    key = fp
+    while prior := conn.execute(
+        "SELECT id FROM questions WHERE fingerprint=? AND active=0", (key,)
+    ).fetchone():
+        key = f"{fp}:{prior['id']}"
+    return key
+
+
 def match_question(conn, row: dict, fp: str) -> sqlite3.Row | None:
-    existing = conn.execute("SELECT * FROM questions WHERE fingerprint=?", (fp,)).fetchone()
+    existing = conn.execute(
+        "SELECT * FROM questions WHERE fingerprint=? AND active=1", (storage_key(conn, fp),)
+    ).fetchone()
     if existing:
         return existing
     external = _external_qbank_row(conn, row.get("ext_id", ""))

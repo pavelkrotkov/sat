@@ -5,6 +5,7 @@ import pytest
 
 from satprep import config
 from satprep.corpus.archive import export_corpus, restore_corpus
+from satprep.corpus.fingerprint import fingerprint
 from satprep.corpus.ingest import ingest_bluebook
 from satprep.corpus.qbank_fetch import insert_qbank_row
 from satprep.db import connect
@@ -24,9 +25,12 @@ BANK = {
 
 
 def _assert_historical(conn, qid):
-    (question,) = conn.execute("SELECT * FROM questions")
+    rows = conn.execute("SELECT * FROM questions").fetchall()
+    assert len(rows) == 1
+    question = rows[0]
     assert question["id"] == qid
     assert question["pool"] == "historical"
+    assert question["skill_source"] == "unknown"
     assert json.loads(question["choices_json"]) == BANK["choices"]
     (placement,) = conn.execute(
         "SELECT question_id, bluebook_uid, test_name, module, question_number FROM bluebook_occurrences"
@@ -82,3 +86,38 @@ def _check_round_trip(conn, tmp_path):
         _assert_historical(restored, qid)
         other = dict(BANK, ext_id="bank-2", choices=BANK["choices"][:2])
         assert insert_qbank_row(restored, other, "batch") == "added"
+
+
+def test_exact_reimport_preserves_inactive_question(db):
+    conn, _ = db
+    assert insert_qbank_row(conn, BANK, "first") == "added"
+    conn.execute("UPDATE questions SET active=0")
+    original = conn.execute("SELECT * FROM questions").fetchone()
+    assert insert_qbank_row(conn, BANK, "second") == "added"
+    assert insert_qbank_row(conn, BANK, "second") == "duplicate"
+    assert conn.execute("SELECT * FROM questions WHERE active=0").fetchone() == original
+    (active,) = conn.execute("SELECT * FROM questions WHERE active=1")
+    assert active["id"] != original["id"]
+    assert active["pool"] == original["pool"]
+
+
+def test_bluebook_supplies_missing_choices(db, tmp_path, monkeypatch):
+    conn, _ = db
+    path = tmp_path / "history.json"
+    monkeypatch.setattr(config, "BLUEBOOK_JSON", path)
+    record = dict(
+        uid="first",
+        subject_bucket=config.SUBJECT,
+        question_text=BANK["passage"],
+        correct_answer="A",
+    )
+    path.write_text(json.dumps([record]))
+    ingest_bluebook(conn)
+    qid = conn.execute("SELECT id FROM questions").fetchone()[0]
+    path.write_text(json.dumps([dict(record, uid="second", answer_choices=OPTIONS)]))
+    ingest_bluebook(conn)
+    (question,) = conn.execute("SELECT * FROM questions")
+    assert question["id"] == qid
+    assert question["fingerprint"] == fingerprint(BANK["passage"], "", OPTIONS)
+    assert json.loads(question["choices_json"]) == BANK["choices"]
+    assert insert_qbank_row(conn, BANK, "batch") == "duplicate"

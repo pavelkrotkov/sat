@@ -20,7 +20,7 @@ from ..clock import utc_now
 from . import fingerprint as fpmod
 from .bluebook import answer_letter as _letter
 from .bluebook import historical_correctness, interpret
-from .identity import match_question
+from .identity import match_question, storage_key
 from .qbank_fetch import insert_qbank_row
 from .tagger import diagnose_attempt
 
@@ -80,17 +80,29 @@ def _bluebook_question_id(
     conn, rec: dict, merged: dict, fp: str, snap_path: str, stats: dict
 ) -> int:
     occurrence = conn.execute(
-        "SELECT question_id FROM bluebook_occurrences WHERE bluebook_uid=?",
+        """SELECT q.id FROM bluebook_occurrences o JOIN questions q ON q.id=o.question_id
+           WHERE o.bluebook_uid=? AND q.active=1""",
         (rec.get("uid") or "",),
     ).fetchone()
-    if occurrence is not None and occurrence["question_id"] is not None:
-        return occurrence["question_id"]
+    # Revisions to a known UID belong to repair, not re-ingestion.
+    if occurrence:
+        return occurrence["id"]
     existing = match_question(conn, merged, fp)
-    if existing:
-        stats["skipped_existing"] += 1
-        return existing["id"]
-    stats["questions_added"] += 1
-    return _insert_bluebook_question(conn, rec, merged, fp, snap_path)
+    if not existing:
+        stats["questions_added"] += 1
+        return _insert_bluebook_question(conn, rec, merged, storage_key(conn, fp), snap_path)
+    if existing["choices_json"] == "[]" and merged["choices"]:
+        conn.execute(
+            "UPDATE questions SET fingerprint=?, choices_json=?, correct_letter=? WHERE id=?",
+            (
+                storage_key(conn, fp),
+                json.dumps(merged["choices"]),
+                merged["correct_letter"],
+                existing["id"],
+            ),
+        )
+    stats["skipped_existing"] += 1
+    return existing["id"]
 
 
 def _record_bluebook_attempt(
