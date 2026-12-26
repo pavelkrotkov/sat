@@ -29,9 +29,10 @@ standard session/persist path when a remediation drill is started).
 from __future__ import annotations
 
 import dataclasses
-import json
 from datetime import datetime, timedelta
 
+from ..corpus.tags import tags_by_question
+from .attempt_evidence import diagnosed_attempts
 from .sampler import select_drill
 from .weakness import _parse_ts, _recency, _weight_for
 
@@ -71,106 +72,41 @@ class RemediationPlan:
 _RECENT_WINDOW_DAYS = 30.0
 
 
-def _attempt_tags(r: dict) -> list[str]:
-    """Per-attempt diagnosis from attempts.error_tags (JSON), with a
-    fallback to the question-level student_error_tags snapshot for
-    older ingest paths that never wrote the per-attempt JSON."""
-    raw = r.get("error_tags")
-    if raw:
-        try:
-            loaded = json.loads(raw) if isinstance(raw, str) else raw
-            if isinstance(loaded, list) and loaded:
-                return [str(t) for t in loaded]
-        except (TypeError, ValueError):
-            pass
-    # Fallback: caller will pick up the question-level snapshot via
-    # the outer LEFT JOIN. Returning [] here is correct — the snapshot
-    # row is attached exactly once via the join, so the attempt is
-    # not double-counted.
-    return []
-
-
-def _error_tag_attempts(conn) -> dict[str, list[dict]]:
-    """Collect every attempt joined to the error tags the diagnosis
-    recorded for it. Per-attempt tags come from attempts.error_tags
-    (the per-attempt diagnosis written at session time); older
-    attempts that lack that JSON fall back to student_error_tags.
-
-    Only attempts on active=1 questions count — deactivated
-    questions are audit-only and must not influence remediation
-    recommendations. All attempt outcomes (correct + wrong) are
-    loaded so recent_error_rate is a real ratio, not a constant 1.0.
-    """
+def _error_tag_attempts(conn, *, include_transfer=False) -> dict[str, list[dict]]:
+    """Inactive questions are audit-only. Transfer belongs only in improvement."""
     rows = conn.execute(
-        """SELECT a.id AS attempt_id, a.question_id AS question_id,
-                  a.correct AS correct, a.confidence AS confidence,
-                  a.attempted_at AS attempted_at,
-                  a.time_ms AS time_ms,
-                  a.error_tags AS error_tags,
-                  set_.tag AS snapshot_tag
+        """SELECT a.id AS attempt_id, a.question_id, a.correct, a.confidence,
+                  a.attempted_at, a.time_ms, a.error_tags
            FROM attempts a
            JOIN questions q ON q.id = a.question_id AND q.active = 1
-           LEFT JOIN student_error_tags set_
-               ON set_.question_id = a.question_id
            ORDER BY a.attempted_at"""
-    ).fetchall()
+    )
     per_tag: dict[str, list[dict]] = {}
-    for r in rows:
-        d = dict(r)
-        tags = _attempt_tags(d) or ([d["snapshot_tag"]] if d.get("snapshot_tag") else [])
-        if not tags:
-            continue
-        # Avoid inflating mass: an attempt may carry multiple error tags,
-        # but each tag should only see this attempt once.
-        for t in tags:
-            per_tag.setdefault(t, []).append(
-                {
-                    "question_id": d["question_id"],
-                    "attempt_id": d["attempt_id"],
-                    "correct": d["correct"],
-                    "confidence": d["confidence"],
-                    "attempted_at": d["attempted_at"],
-                    "time_ms": d["time_ms"],
-                }
-            )
+    correct = []
+    for row, tags in diagnosed_attempts(conn, rows):
+        attempt = dict(row)
+        for tag in tags:
+            per_tag.setdefault(tag, []).append(attempt)
+        if include_transfer and row["correct"]:
+            correct.append(attempt)
+    if correct:
+        demands = tags_by_question(conn)
+        for direct in per_tag.values():
+            direct.extend(_transfer_attempts(direct, correct, demands))
     return per_tag
 
 
-def _recent_attempts_by_tag(conn, tag: str, now: datetime) -> list[dict]:
-    """All attempts (correct + wrong) on questions that carry `tag`
-    via the per-attempt diagnosis OR via an analogous reasoning
-    tag — used for the improvement comparison.
-
-    A correctly-answered transfer question can still contribute
-    evidence: the diagnosis may live on a peer question (same
-    demand tag), and the analogous correct answer proves the
-    student has internalized the rule. We pull attempts on any
-    question sharing an effective_question_tags row with the
-    diagnosed set.
-    """
-    rows = conn.execute(
-        """SELECT a.question_id AS question_id,
-                  a.correct AS correct, a.confidence AS confidence,
-                  a.attempted_at AS attempted_at, a.time_ms AS time_ms
-           FROM attempts a
-           JOIN questions q ON q.id = a.question_id AND q.active = 1
-           WHERE a.question_id IN (
-               SELECT DISTINCT question_id FROM student_error_tags WHERE tag = ?
-               UNION
-               SELECT qt.question_id
-                 FROM effective_question_tags qt
-                WHERE qt.tag IN (
-                    SELECT DISTINCT eqt.tag
-                      FROM effective_question_tags eqt
-                     WHERE eqt.question_id IN (
-                         SELECT question_id FROM student_error_tags WHERE tag = ?
-                     )
-                )
-           )
-           ORDER BY a.attempted_at""",
-        (tag, tag),
-    ).fetchall()
-    return [dict(r) for r in rows]
+def _transfer_attempts(direct, correct, demands):
+    """Shared demands can show success, but cannot diagnose another miss."""
+    seen = {r["attempt_id"] for r in direct}
+    questions = {r["question_id"] for r in direct}
+    shared = set().union(*(demands.get(qid, []) for qid in questions))
+    for row in correct:
+        if row["attempt_id"] in seen:
+            continue
+        qid = row["question_id"]
+        if qid in questions or not shared.isdisjoint(demands.get(qid, [])):
+            yield row
 
 
 def _error_rate(rows: list[dict], now: datetime, window_days: float) -> tuple[int, int, float]:
@@ -292,33 +228,15 @@ def measure_improvement(
     tag. A negative delta means the student got better."""
     now = now or datetime.now().astimezone()
     out: dict[str, dict] = {}
+    per_tag = _error_tag_attempts(conn, include_transfer=True)
     for p in patterns:
-        rows = _recent_attempts_by_tag(conn, p.tag, now)
+        rows = per_tag.get(p.tag, [])
         _, recent_t, recent_rate = _error_rate(rows, now, _RECENT_WINDOW_DAYS)
         # Older window: everything before the recent cutoff.
         cutoff = now - timedelta(days=_RECENT_WINDOW_DAYS)
-        older_w = older_t = 0
-        for r in rows:
-            ts = r.get("attempted_at")
-            parsed_ts = _parse_ts(ts)
-            if parsed_ts is not None and parsed_ts.replace(tzinfo=None) >= cutoff.replace(
-                tzinfo=None
-            ):
-                continue
-            older_t += 1
-            older_w += 1 if r["correct"] == 0 else 0
-        older_rate = older_w / older_t if older_t else None
-        recent_present = recent_t > 0
-        older_present = older_t > 0
-        # Withhold the delta unless BOTH windows have observations:
-        # - no older baseline → cannot claim "deteriorated from X to Y"
-        # - no recent attempts → cannot claim "improvement to 0"
-        # Returning None keeps callers honest instead of misleading
-        # them with a 0.0 / recent_rate default.
-        if recent_present and older_present and older_rate is not None:
-            delta: float | None = round(recent_rate - older_rate, 3)
-        else:
-            delta = None
+        older_t, older_rate = _older_rate(rows, cutoff)
+        # Neither an absent baseline nor an empty recent window establishes a change.
+        delta = round(recent_rate - older_rate, 3) if recent_t and older_rate is not None else None
         out[p.tag] = {
             "recent_error_rate": round(recent_rate, 3),
             "older_error_rate": round(older_rate, 3) if older_rate is not None else None,
@@ -327,6 +245,17 @@ def measure_improvement(
             "older_n": older_t,
         }
     return out
+
+
+def _older_rate(rows, cutoff):
+    wrong = total = 0
+    for row in rows:
+        ts = _parse_ts(row.get("attempted_at"))
+        if ts is not None and ts.replace(tzinfo=None) >= cutoff.replace(tzinfo=None):
+            continue
+        total += 1
+        wrong += row["correct"] == 0
+    return total, wrong / total if total else None
 
 
 # ---------------------------------------------------------------------------
