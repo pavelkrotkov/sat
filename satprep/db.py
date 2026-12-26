@@ -10,11 +10,12 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from . import config
+from .training.progress import finish_covered_sessions
 
 #: Bumped whenever SCHEMA or _migrate changes. Stamped into PRAGMA
 #: user_version so a database swapped in underneath a running process is
 #: detected by more than the presence of one table.
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 #: Join target for tag reads. Defined in SCHEMA; the semantics live in
 #: satprep.corpus.tags, which re-exports this name.
@@ -237,6 +238,9 @@ def _ensure_schema(conn: sqlite3.Connection, path: Path) -> None:
                 f"Upgrade satprep rather than letting it downgrade the file."
             )
         _apply_schema(conn)
+        if version < 6:
+            rows = conn.execute("SELECT id FROM sessions WHERE status='open'")
+            finish_covered_sessions(conn, (row[0] for row in rows))
         conn.execute(f"PRAGMA user_version={SCHEMA_VERSION}")
         conn.commit()
         _SCHEMA_APPLIED.add(key)

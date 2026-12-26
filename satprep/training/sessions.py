@@ -3,7 +3,6 @@
 import json
 import re
 import statistics
-from dataclasses import dataclass
 
 from .. import config
 from ..clock import utc_now
@@ -13,9 +12,9 @@ from ..corpus.tagger import diagnose_attempt
 from ..corpus.tags import tags_by_question
 from ..ids import opaque_id
 from .attempt_evidence import diagnosed_attempts
+from .progress import finish_covered_sessions
 from .sampler import persist_session, select_drill
 from .spacing import update_after_attempt
-from .weakness import compute_weakness
 
 
 def create_session(
@@ -45,26 +44,6 @@ def create_session(
     return {"plan": plan, "questions": questions}
 
 
-@dataclass(frozen=True)
-class SessionProgress:
-    ids: list[int]
-    next_index: int | None
-    immediate_feedback: bool
-
-
-def session_progress(conn, session_id: str) -> SessionProgress | None:
-    row = conn.execute("SELECT mode, plan_json FROM sessions WHERE id=?", (session_id,)).fetchone()
-    if row is None:
-        return None
-    ids = [item["question_id"] for item in json.loads(row["plan_json"])]
-    answered = {
-        r[0]
-        for r in conn.execute("SELECT question_id FROM attempts WHERE session_id=?", (session_id,))
-    }
-    pending = next((i for i, qid in enumerate(ids) if qid not in answered), None)
-    return SessionProgress(ids, pending, row["mode"] != "fresh_benchmark")
-
-
 def submit_answer(
     conn, session_id: str, question_id: int, chosen_letter: str, confidence: int, time_ms: int
 ) -> dict:
@@ -88,10 +67,7 @@ def submit_answer(
     if sess["status"] != "open":
         raise ValueError(f"Session {session_id} is not open")
     result = _record_attempt(conn, session_id, question_id, chosen_letter, confidence, time_ms)
-    progress = session_progress(conn, session_id)
-    if progress is not None and progress.next_index is None:
-        conn.execute("UPDATE sessions SET status='completed' WHERE id=?", (session_id,))
-        compute_weakness(conn)
+    finish_covered_sessions(conn, (session_id,))
     return result
 
 

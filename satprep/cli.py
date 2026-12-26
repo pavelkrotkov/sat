@@ -43,13 +43,13 @@ from .reviews import (
     transition,
     upsert_draft,
 )
+from .training.progress import session_progress
 from .training.remediation import build_remediation_plan, explain_selection
 from .training.sessions import (
     complete_session,
     create_session,
     excerpt_sentences,
     review_payload,
-    session_progress,
     submit_answer,
 )
 from .training.weakness import compute_weakness

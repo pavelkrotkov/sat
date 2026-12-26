@@ -621,18 +621,16 @@ def test_the_last_answer_completes_the_session(live):
         assert sid in {s["id"] for s in recent_session_scores(conn)}
 
 
-def test_completing_from_feedback_twice_is_harmless(live):
-    """The student can still tap through to /results, which completes again.
-    Double completion must not double-count anything."""
+def test_opening_results_after_feedback_preserves_scores(live):
     with db_context(live) as conn:
         sess = create_session(conn, "error_clinic", count=2, seed="twice")
         sid = sess["plan"]["session_id"]
         for _idx, q in enumerate(sess["questions"]):
             submit_answer(conn, sid, q["id"], "B", 3, 100)
 
-        server_mod.feedback(None, sid, 1, conn=conn)  # completes
+        server_mod.feedback(None, sid, 1, conn=conn)
         first = recent_session_scores(conn)
-        server_mod.results(None, sid, conn=conn)  # completes again
+        server_mod.results(None, sid, conn=conn)
         second = recent_session_scores(conn)
 
     assert first == second
@@ -799,7 +797,7 @@ def test_a_training_drill_still_shows_feedback(live):
 
 def test_a_benchmark_still_reaches_its_results(live):
     """Skipping /feedback must not strand the session: /question past the end
-    still redirects to /results, which completes it."""
+    still redirects to /results."""
     with db_context(live) as conn:
         for i in range(10):
             add_question(

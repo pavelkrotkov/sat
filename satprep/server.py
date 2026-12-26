@@ -19,13 +19,13 @@ from .config import REASONING_TAGS
 from .corpus.questions import load as load_question
 from .corpus.tags import all_tags_with_origin, set_manual, suppress
 from .db import db_context
+from .training.progress import session_progress
 from .training.sessions import (
     answer_feedback,
     complete_session,
     create_session,
     current_streak,
     review_payload,
-    session_progress,
     submit_answer,
 )
 from .training.weakness import cached_profile, compute_weakness
@@ -222,13 +222,8 @@ def feedback_reason(sid: str, idx: int, reason: str = Form(...), conn=Conn):
     state = session_progress(conn, sid)
     if not state:
         return RedirectResponse("/start", status_code=303)
-    if not state.immediate_feedback:
-        # This POST is guessable just like the GET route. Never let UPDATE
-        # rowcount reveal wrong-versus-correct during a protected benchmark.
-        if state.next_index is not None:
-            return RedirectResponse(_next_url(sid, state), status_code=303)
-        return RedirectResponse(f"/question/{sid}/{idx + 1}", status_code=303)
-    if not 0 <= idx < len(state.ids):
+    # Never let UPDATE rowcount reveal a benchmark verdict.
+    if not state.immediate_feedback or not 0 <= idx < len(state.ids):
         return RedirectResponse(_next_url(sid, state), status_code=303)
     if reason not in SELF_REPORT_REASONS:
         raise HTTPException(status_code=400, detail="invalid self-report reason")
