@@ -596,34 +596,23 @@ def _normalize_review_status_data(data: dict[str, Any], structured: dict[str, An
     status_text = normalize_space(data.get("status_text"))
     status_kind = normalize_space(data.get("status_kind"))
     if status_kind not in {"Correct", "Incorrect"}:
-        lowered_status = status_text.lower()
-        if re.search(r"\bincorrect\b", lowered_status):
-            status_kind = "Incorrect"
-        elif re.search(r"\bcorrect\b", lowered_status):
-            status_kind = "Correct"
-        else:
-            status_kind = ""
+        marker = re.search(
+            r"(?:^|[.!;:]\s*|\b(?:is|was)\s+)(incorrect|correct)(?=[.!;:]|$)",
+            status_text,
+            re.IGNORECASE,
+        )
+        status_kind = marker.group(1).capitalize() if marker else ""
     if status_kind:
         structured["answer_status"] = status_kind
-    if status_text:
-        selected_match = re.search(
-            r"You selected answer\s+([A-H])", status_text, flags=re.IGNORECASE
-        )
-        correct_match = re.search(r"correct answer is\s+([A-H])", status_text, flags=re.IGNORECASE)
-        if selected_match:
-            suffix = "Correct" if status_kind == "Correct" else "Incorrect"
-            structured["my_answer"] = f"{selected_match.group(1).upper()}; {suffix}"
-        if correct_match:
-            structured["correct_answer"] = correct_match.group(1).upper()
-        if (
-            status_kind == "Correct"
-            and not structured.get("my_answer")
-            and structured.get("correct_answer")
-        ):
-            structured["my_answer"] = f"{structured['correct_answer']}; Correct"
-    correct_choice = normalize_space(data.get("correct_choice_letter"))
-    if correct_choice and not structured.get("correct_answer"):
-        structured["correct_answer"] = correct_choice
+    selected = re.search(r"You selected answer\s+([A-H])\b", status_text, re.IGNORECASE)
+    if selected:
+        letter = selected.group(1).upper()
+        structured["my_answer"] = f"{letter}; {status_kind}" if status_kind else letter
+    key = re.search(r"\bcorrect answer is\s+([A-H])\b", status_text, re.IGNORECASE)
+    if key:
+        structured["correct_answer"] = key.group(1).upper()
+    elif choice := normalize_space(data.get("correct_choice_letter")):
+        structured["correct_answer"] = choice
 
 
 def _normalize_review_structured_data(data: dict[str, Any]) -> dict[str, Any]:
@@ -639,6 +628,10 @@ class ReviewParser:
     ) -> tuple[dict[str, Any], str]:
         structured = self.extract_review_structured_data(container)
         merged = {**row_meta, **structured}
+        if not structured.get("answer_status") and re.fullmatch(
+            r"[A-H]; (?:Correct|Incorrect)", normalize_space(row_meta.get("my_answer"))
+        ):
+            merged["my_answer"] = row_meta["my_answer"]
         text_payload = ""
         if self.review_parse_needs_fallback(merged):
             text_payload = self.extract_visible_text(container)
