@@ -17,8 +17,7 @@ from ..corpus.questions import iter_active
 from ..corpus.tags import tags_by_question
 from ..ids import session_id
 from .candidates import Candidate, row_field
-from .composition import MODE_COMPOSITIONS, compose, pools_for
-from .spacing import is_due
+from .composition import MODE_COMPOSITIONS, compose, eligible_for, pools_for
 from .weakness import cached_profile, compute_weakness
 
 
@@ -92,18 +91,15 @@ def _score_content(cand: Candidate, weakness: dict) -> None:
     cand.add("difficulty" + (f":{difficulty}" if difficulty else ":unknown"), diff_bonus)
 
 
-def _score_pool_state(cand: Candidate, weakness: dict, matched: list[str], due_now: bool) -> None:
+def _score_pool_state(cand: Candidate, weakness: dict, matched: list[str]) -> None:
     question = cand.question
-    hist_correct = cand.hist_correct if question.pool == "historical" else False
     weak_skills = weakness.get("skill", {})
     if question.pool == "fresh_training":
         if matched:
             cand.add("fresh-matching-weak-tags", config.W_FRESH_MATCHING_WEAK)
         elif question.official_skill and question.official_skill in weak_skills:
             cand.add("fresh-neighbor-skill", config.W_FRESH_NEIGHBOR)
-    if question.pool == "historical" and due_now and hist_correct == 0:
-        cand.add("due-for-review-previously-wrong", config.W_DUE_INCORRECT)
-    if question.pool == "historical" and hist_correct == 1 and matched:
+    elif question.pool == "historical" and cand.hist_correct == 1 and matched:
         cand.add("transfer-correct-shares-weak-tag", config.W_TRANSFER_CORRECT)
 
 
@@ -133,21 +129,6 @@ def _score_recency(cand: Candidate, state, now: datetime) -> None:
         cand.add(f"not-seen-in-{min(days_since, 999)}-days", config.W_NOT_SEEN_LONG_AGO)
 
 
-def _score_state(
-    cand: Candidate,
-    weakness: dict,
-    matched: list[str],
-    now: datetime,
-) -> None:
-    question = cand.question
-    state = cand.state
-    hist_correct = cand.hist_correct if question.pool == "historical" else False
-    due_now = is_due(state, now) or (question.pool == "historical" and hist_correct == 0)
-    _score_pool_state(cand, weakness, matched, due_now)
-    _score_exposure(cand, state)
-    _score_recency(cand, state, now)
-
-
 def score_candidate(
     cand: Candidate,
     weakness: dict,
@@ -162,7 +143,11 @@ def score_candidate(
     _score_weak_tags(cand, weak_tags, matched, focus_tags)
     _score_error_tags(cand, weakness, focus_tags)
     _score_content(cand, weakness)
-    _score_state(cand, weakness, matched, now)
+    _score_pool_state(cand, weakness, matched)
+    if eligible_for("old_wrong_due", cand, weakness, now):
+        cand.add("due-for-review-previously-wrong", config.W_DUE_INCORRECT)
+    _score_exposure(cand, cand.state)
+    _score_recency(cand, cand.state, now)
     return cand
 
 
