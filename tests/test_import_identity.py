@@ -88,6 +88,28 @@ def _check_round_trip(conn, tmp_path):
         assert insert_qbank_row(restored, other, "batch") == "added"
 
 
+def test_choice_less_uids_share_history_not_ambiguous_bank_rows(db, tmp_path, monkeypatch):
+    conn, _ = db
+    choices = [*BANK["choices"][:3], dict(BANK["choices"][3], text="five")]
+    assert insert_qbank_row(conn, BANK, "batch") == "added"
+    assert insert_qbank_row(conn, dict(BANK, ext_id="bank-2", choices=choices), "batch") == "added"
+    questions = "SELECT id, choices_json, pool FROM questions ORDER BY id"
+    bank = conn.execute(questions).fetchall()
+
+    path = tmp_path / "history.json"
+    monkeypatch.setattr(config, "BLUEBOOK_JSON", path)
+    record = dict(subject_bucket=config.SUBJECT, question_text=BANK["passage"], correct_answer="A")
+    path.write_text(json.dumps([dict(record, uid="first"), dict(record, uid="second")]))
+    assert ingest_bluebook(conn)["questions_added"] == 1
+    assert ingest_bluebook(conn)["questions_added"] == 0
+
+    *complete, history = conn.execute(questions)
+    assert complete == bank
+    assert tuple(history)[1:] == ("[]", "historical")
+    links = conn.execute("SELECT bluebook_uid, question_id FROM bluebook_occurrences")
+    assert dict(links) == {"first": history["id"], "second": history["id"]}
+
+
 def test_exact_reimport_preserves_inactive_question(db):
     conn, _ = db
     assert insert_qbank_row(conn, BANK, "first") == "added"
