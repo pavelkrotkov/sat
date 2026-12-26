@@ -165,8 +165,7 @@ def test_benchmark_self_report_post_never_reveals_verdict(db):
     ).fetchall()
 
     assert wrong.status_code == correct.status_code == 303
-    assert wrong.headers["location"] == "/question/benchmark57/1"
-    assert correct.headers["location"] == "/question/benchmark57/2"
+    assert wrong.headers["location"] == correct.headers["location"] == "/results/benchmark57"
     assert [row[0] for row in saved] == ["", ""]
 
 

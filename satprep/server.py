@@ -19,6 +19,7 @@ from .config import REASONING_TAGS
 from .corpus.questions import load as load_question
 from .corpus.tags import all_tags_with_origin, set_manual, suppress
 from .db import db_context
+from .training.progress import session_progress
 from .training.sessions import (
     answer_feedback,
     complete_session,
@@ -123,17 +124,22 @@ def begin(
     return RedirectResponse(f"/question/{sid}/0", status_code=303)
 
 
+def _next_url(sid, progress):
+    if progress.next_index is None:
+        return f"/results/{sid}"
+    return f"/question/{sid}/{progress.next_index}"
+
+
 @app.get("/question/{sid}/{idx}", response_class=HTMLResponse)
 def question(request: Request, sid: str, idx: int, conn=Conn):
-    plan_row = conn.execute("SELECT plan_json FROM sessions WHERE id=?", (sid,)).fetchone()
-    if not plan_row:
+    state = session_progress(conn, sid)
+    if not state:
         return RedirectResponse("/start", status_code=303)
-    items = json.loads(plan_row["plan_json"])
-    if idx >= len(items):
-        return RedirectResponse(f"/results/{sid}", status_code=303)
-    q = load_question(conn, items[idx]["question_id"])
+    if not 0 <= idx < len(state.ids):
+        return RedirectResponse(_next_url(sid, state), status_code=303)
+    q = load_question(conn, state.ids[idx])
     if q is None:
-        return RedirectResponse(f"/results/{sid}", status_code=303)
+        return RedirectResponse("/start", status_code=303)
     return templates.TemplateResponse(
         request,
         "question.html",
@@ -141,8 +147,8 @@ def question(request: Request, sid: str, idx: int, conn=Conn):
             "q": q,
             "sid": sid,
             "idx": idx,
-            "total": len(items),
-            "streak": current_streak(conn, sid),
+            "total": len(state.ids),
+            "streak": current_streak(conn, sid) if state.immediate_feedback else None,
             # shared partial input (issue #47): plain dict, no template
             # comprehensions — Jinja expressions cannot build lists inline
             "ctx": {
@@ -176,59 +182,26 @@ def answer(
 ):
     submit_answer(conn, sid, question_id, letter, confidence, elapsed_ms)
     _commit(conn)
-    if _is_measurement(conn, sid):
-        # A benchmark is a measurement, not a lesson. Teaching between its
-        # questions lets a later item benefit from instruction delivered
-        # mid-measurement, and each protected question is irreversibly marked
-        # seen on submission - so the baseline cannot be taken again.
-        return RedirectResponse(f"/question/{sid}/{idx + 1}", status_code=303)
-    # Straight to the feedback screen: the moment right after committing to a
-    # choice is the one where the key and the reason land.
+    state = session_progress(conn, sid)
+    if state and not state.immediate_feedback:
+        return RedirectResponse(_next_url(sid, state), status_code=303)
     return RedirectResponse(f"/feedback/{sid}/{idx}", status_code=303)
-
-
-def _is_measurement(conn, sid: str) -> bool:
-    """True for sessions whose value depends on not being taught mid-session."""
-    row = conn.execute("SELECT mode FROM sessions WHERE id=?", (sid,)).fetchone()
-    return bool(row) and row["mode"] == "fresh_benchmark"
 
 
 @app.get("/feedback/{sid}/{idx}", response_class=HTMLResponse)
 def feedback(request: Request, sid: str, idx: int, conn=Conn):
-    plan_row = conn.execute("SELECT plan_json FROM sessions WHERE id=?", (sid,)).fetchone()
-    if not plan_row:
+    state = session_progress(conn, sid)
+    if not state:
         return RedirectResponse("/start", status_code=303)
-    items = json.loads(plan_row["plan_json"])
-    if idx >= len(items):
+    if not 0 <= idx < len(state.ids):
         return RedirectResponse(f"/results/{sid}", status_code=303)
-    payload = answer_feedback(conn, sid, items[idx]["question_id"])
+    if not state.immediate_feedback:
+        return RedirectResponse(_next_url(sid, state), status_code=303)
+    payload = answer_feedback(conn, sid, state.ids[idx])
     if payload is None:
         # never answered: revealing the key here would hand out a free answer
         return RedirectResponse(f"/question/{sid}/{idx}", status_code=303)
-    if _is_measurement(conn, sid):
-        # /answer never sends a benchmark here, but this is a plain GET and
-        # therefore guessable; the redirect above would be a fig leaf without
-        # the same guard on the route that actually renders the key.
-        return RedirectResponse(f"/question/{sid}/{idx + 1}", status_code=303)
-    is_last = idx + 1 >= len(items)
-    # Completion is "every question answered", not "the last index was
-    # reached". /question and /feedback are guessable GETs, so a drill can be
-    # answered out of order; keying off `is_last` alone would close the
-    # session while earlier questions were still unanswered, and
-    # `submit_answer` refuses a session that is not open — locking the student
-    # out of her own drill. Counting attempts is the condition that actually
-    # means the drill is over.
-    answered = conn.execute(
-        "SELECT COUNT(DISTINCT question_id) FROM attempts WHERE session_id=?", (sid,)
-    ).fetchone()[0]
-    if answered >= len(items):
-        # The last verdict has been delivered, so the drill is over whether or
-        # not she taps "See results". Leaving completion to that click means a
-        # closed tab drops a fully answered session out of the analytics and
-        # never refreshes the weakness cache; the old redirect chain reached
-        # /results on its own. complete_session is idempotent.
-        complete_session(conn, sid)
-        _commit(conn)
+
     return templates.TemplateResponse(
         request,
         "feedback.html",
@@ -236,47 +209,46 @@ def feedback(request: Request, sid: str, idx: int, conn=Conn):
             "fb": payload,
             "sid": sid,
             "idx": idx,
-            "total": len(items),
-            "is_last": is_last,
+            "total": len(state.ids),
+            "is_last": state.next_index is None,
             "self_report_reasons": SELF_REPORT_REASONS,
-            "next_url": (f"/results/{sid}" if is_last else f"/question/{sid}/{idx + 1}"),
+            "next_url": _next_url(sid, state),
         },
     )
 
 
 @app.post("/feedback/{sid}/{idx}")
 def feedback_reason(sid: str, idx: int, reason: str = Form(...), conn=Conn):
-    plan_row = conn.execute("SELECT plan_json FROM sessions WHERE id=?", (sid,)).fetchone()
-    if not plan_row:
+    state = session_progress(conn, sid)
+    if not state:
         return RedirectResponse("/start", status_code=303)
-    if _is_measurement(conn, sid):
-        # This POST is guessable just like the GET route. Never let UPDATE
-        # rowcount reveal wrong-versus-correct during a protected benchmark.
-        return RedirectResponse(f"/question/{sid}/{idx + 1}", status_code=303)
-    items = json.loads(plan_row["plan_json"])
-    if idx < 0 or idx >= len(items):
-        return RedirectResponse(f"/results/{sid}", status_code=303)
+    # Never let UPDATE rowcount reveal a benchmark verdict.
+    if not state.immediate_feedback or not 0 <= idx < len(state.ids):
+        return RedirectResponse(_next_url(sid, state), status_code=303)
     if reason not in SELF_REPORT_REASONS:
         raise HTTPException(status_code=400, detail="invalid self-report reason")
     updated = conn.execute(
         """UPDATE attempts SET self_report_reason=?
            WHERE session_id=? AND question_id=? AND correct=0
            RETURNING id""",
-        (reason, sid, items[idx]["question_id"]),
+        (reason, sid, state.ids[idx]),
     ).fetchone()
     if updated is None:
         raise HTTPException(status_code=404)
     reports_mod.mark_report_dirty(conn, updated["id"])
     _commit(conn)
-    next_url = f"/results/{sid}" if idx + 1 >= len(items) else f"/question/{sid}/{idx + 1}"
-    return RedirectResponse(next_url, status_code=303)
+    return RedirectResponse(_next_url(sid, state), status_code=303)
 
 
 @app.get("/results/{sid}", response_class=HTMLResponse)
 def results(request: Request, sid: str, conn=Conn):
-    summary = complete_session(conn, sid)  # idempotent-ish; refreshes weakness cache
+    state = session_progress(conn, sid)
+    if not state:
+        return RedirectResponse("/start", status_code=303)
+    if state.next_index is not None:
+        return RedirectResponse(_next_url(sid, state), status_code=303)
+    summary = complete_session(conn, sid)
     comparison = session_comparison(conn, sid, summary)
-    _commit(conn)
     return templates.TemplateResponse(
         request,
         "results.html",
@@ -290,6 +262,11 @@ def results(request: Request, sid: str, conn=Conn):
 
 @app.get("/review/{sid}", response_class=HTMLResponse)
 def review(request: Request, sid: str, conn=Conn):
+    state = session_progress(conn, sid)
+    if not state:
+        return RedirectResponse("/start", status_code=303)
+    if not state.immediate_feedback and state.next_index is not None:
+        return RedirectResponse(_next_url(sid, state), status_code=303)
     rows = review_payload(conn, sid)
     return templates.TemplateResponse(
         request,

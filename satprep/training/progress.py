@@ -1,0 +1,48 @@
+"""Plan coverage shared by session delivery and the legacy database upgrade."""
+
+import json
+from dataclasses import dataclass
+
+from .weakness import compute_weakness
+
+
+@dataclass(frozen=True)
+class SessionProgress:
+    ids: list[int]
+    next_index: int | None
+    immediate_feedback: bool
+
+
+def session_progress(conn, session_id: str) -> SessionProgress | None:
+    row = conn.execute(
+        "SELECT mode, status, plan_json FROM sessions WHERE id=?", (session_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    ids = [item["question_id"] for item in json.loads(row["plan_json"])]
+    immediate = row["mode"] != "fresh_benchmark"
+    # Older results pages could close a partial drill; it cannot accept more answers.
+    if row["status"] == "completed":
+        return SessionProgress(ids, None, immediate)
+    answered = {
+        r[0]
+        for r in conn.execute("SELECT question_id FROM attempts WHERE session_id=?", (session_id,))
+    }
+    pending = next((i for i, qid in enumerate(ids) if qid not in answered), None)
+    return SessionProgress(ids, pending, immediate)
+
+
+def finish_covered_sessions(conn, session_ids):
+    """Refresh the global profile once per batch, in the caller's transaction."""
+    covered = []
+    for sid in session_ids:
+        state = session_progress(conn, sid)
+        if state and state.ids and state.next_index is None:
+            covered.append((sid,))
+    if not covered:
+        return
+    updated = conn.executemany(
+        "UPDATE sessions SET status='completed' WHERE id=? AND status='open'", covered
+    )
+    if updated.rowcount:
+        compute_weakness(conn)

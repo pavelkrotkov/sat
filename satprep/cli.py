@@ -43,6 +43,7 @@ from .reviews import (
     transition,
     upsert_draft,
 )
+from .training.progress import session_progress
 from .training.remediation import build_remediation_plan, explain_selection
 from .training.sessions import (
     complete_session,
@@ -181,7 +182,9 @@ def _print_question_visuals(question: dict) -> None:
         print(f"  [figure: {image}]")
 
 
-def _run_drill_question(conn, sid: str, question: dict, index: int, total: int) -> None:
+def _run_drill_question(
+    conn, sid: str, question: dict, index: int, total: int, immediate: bool
+) -> None:
     print(f"--- Question {index}/{total} ---")
     if question["passage"]:
         print(question["passage"][:1800])
@@ -197,7 +200,8 @@ def _run_drill_question(conn, sid: str, question: dict, index: int, total: int) 
     if result.get("duplicate"):
         print("already answered - not recorded again\n")
         return
-    print(("correct" if result["correct"] else f"wrong (key: {result['key']})") + "\n")
+    if immediate:
+        print(("correct" if result["correct"] else f"wrong (key: {result['key']})") + "\n")
 
 
 def _print_review(review: dict) -> None:
@@ -218,8 +222,13 @@ def _run_drill(conn, mode: str, args) -> None:
         return
     sid = plan["session_id"]
     print(f"\n== {mode} | session {sid} | {len(questions)} questions ==\n")
-    for index, question in enumerate(questions, 1):
-        _run_drill_question(conn, sid, question, index, len(questions))
+    by_id = {q["id"]: q for q in questions}
+    while (state := session_progress(conn, sid)) and state.next_index is not None:
+        index = state.next_index
+        question = by_id[state.ids[index]]
+        _run_drill_question(
+            conn, sid, question, index + 1, len(state.ids), state.immediate_feedback
+        )
     summary = complete_session(conn, sid)
     print("summary:", json.dumps(summary))
     reviews = [r for r in review_payload(conn, sid) if not r["correct"]]

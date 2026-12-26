@@ -12,9 +12,9 @@ from ..corpus.tagger import diagnose_attempt
 from ..corpus.tags import tags_by_question
 from ..ids import opaque_id
 from .attempt_evidence import diagnosed_attempts
+from .progress import finish_covered_sessions
 from .sampler import persist_session, select_drill
 from .spacing import update_after_attempt
-from .weakness import compute_weakness
 
 
 def create_session(
@@ -47,14 +47,13 @@ def create_session(
 def submit_answer(
     conn, session_id: str, question_id: int, chosen_letter: str, confidence: int, time_ms: int
 ) -> dict:
-    """Record one attempt; returns {'correct', 'key'} without revealing more."""
+    """Finish in the caller's transaction, even if the student never opens results."""
     sess = conn.execute(
         "SELECT status, plan_json, mode FROM sessions WHERE id=?", (session_id,)
     ).fetchone()
     if sess is None:
         raise ValueError(f"Unknown session {session_id}")
-    if sess["status"] != "open":
-        raise ValueError(f"Session {session_id} is not open")
+
     plan_ids = {item["question_id"] for item in json.loads(sess["plan_json"])}
     if question_id not in plan_ids:
         raise ValueError(f"Question {question_id} is not part of session {session_id}")
@@ -65,6 +64,14 @@ def submit_answer(
     if prior is not None:
         # retried submission: never double-count attempts or spacing updates
         return {"correct": bool(prior["correct"]), "key": "", "error_tags": [], "duplicate": True}
+    if sess["status"] != "open":
+        raise ValueError(f"Session {session_id} is not open")
+    result = _record_attempt(conn, session_id, question_id, chosen_letter, confidence, time_ms)
+    finish_covered_sessions(conn, (session_id,))
+    return result
+
+
+def _record_attempt(conn, session_id, question_id, chosen_letter, confidence, time_ms):
     q = load(conn, question_id)
     if q is None:
         raise ValueError(f"Question {question_id} not found")
@@ -215,22 +222,29 @@ def current_streak(conn, session_id: str) -> int:
 
 
 def complete_session(conn, session_id: str) -> dict:
-    conn.execute("UPDATE sessions SET status='completed' WHERE id=?", (session_id,))
+    """Read the score without mutating the session or weakness profile."""
     rows = conn.execute(
         """SELECT a.*, q.correct_letter FROM attempts a
            JOIN questions q ON q.id=a.question_id WHERE a.session_id=?""",
         (session_id,),
     ).fetchall()
-    times = [r["time_ms"] for r in rows if r["time_ms"]]
-    result = {
+    times = []
+    correct = confident_wrong = low_conf_right = 0
+    for row in rows:
+        if row["time_ms"]:
+            times.append(row["time_ms"])
+        if row["correct"]:
+            correct += 1
+            low_conf_right += row["confidence"] <= 2
+        elif row["confidence"] >= 3:
+            confident_wrong += 1
+    return {
         "total": len(rows),
-        "correct": sum(r["correct"] for r in rows),
+        "correct": correct,
         "median_time_s": round(statistics.median(times) / 1000, 1) if times else None,
-        "confident_wrong": sum(1 for r in rows if not r["correct"] and r["confidence"] >= 3),
-        "low_conf_right": sum(1 for r in rows if r["correct"] and r["confidence"] <= 2),
+        "confident_wrong": confident_wrong,
+        "low_conf_right": low_conf_right,
     }
-    compute_weakness(conn)  # refresh profile immediately after session
-    return result
 
 
 def review_payload(conn, session_id: str) -> list[dict]:
