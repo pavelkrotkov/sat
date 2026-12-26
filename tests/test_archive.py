@@ -2,6 +2,7 @@ import argparse
 import json
 from pathlib import Path
 
+import pytest
 from conftest import add_question
 
 from satprep.corpus.archive import export_corpus, restore_corpus
@@ -192,10 +193,48 @@ def test_restore_validates_the_archive_before_creating_a_database(tmp_path, monk
     db_file = tmp_path / "new.db"
     monkeypatch.setattr(config, "DB_PATH", db_file)
 
-    with pytest.raises(SystemExit, match="No archive at"):
-        cli.cmd_restore(argparse.Namespace(file=str(tmp_path / "typo.jsonl")))
+    monkeypatch.setattr(config, "REPO_ROOT", tmp_path)
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    (exports / "corpus-v1.jsonl").write_text('{"_v":1,"fingerprint":"old","correct_letter":"A"}')
+    missing = exports / "typo.jsonl"
+    with pytest.raises(SystemExit, match=r"No archive at .*typo\.jsonl"):
+        cli.cmd_restore(argparse.Namespace(file=str(missing)))
 
     assert not db_file.exists()
+    with pytest.raises(FileNotFoundError, match=r"typo\.jsonl"):
+        _restore(db_file, missing)
+
+
+def test_restore_default_precedence_and_invalid_counts(db, tmp_path, monkeypatch):
+    from satprep import config
+
+    conn, _ = db
+    monkeypatch.setattr(config, "REPO_ROOT", tmp_path)
+    exports = tmp_path / "exports"
+    exports.mkdir()
+    (exports / "corpus-v1.jsonl").write_text('{"_v":1,"fingerprint":"old","correct_letter":"A"}')
+    current = exports / "corpus-v2.jsonl"
+    current.write_text('\n{"_v":2,"fingerprint":"new","correct_letter":"B"}\nnull\n{"_v":2}')
+    assert restore_corpus(conn) == {"lines": 3, "restored": 1, "duplicates": 0, "invalid": 2}
+    assert conn.execute("SELECT fingerprint FROM questions").fetchone()[0] == "new"
+    current.unlink()
+    assert restore_corpus(conn)["restored"] == 1
+
+
+@pytest.mark.parametrize(
+    ("last", "error"), [("{", "malformed JSON"), ('{"_v":99}', "v99 unsupported")]
+)
+def test_restore_rolls_back_late_error(tmp_path, last, error):
+    path = tmp_path / "existing.db"
+    with db_context(path) as conn:
+        qid = add_question(conn)
+    archive = tmp_path / "mixed.jsonl"
+    archive.write_text('{"_v":2,"fingerprint":"new","correct_letter":"A"}\n\n' + last)
+    with pytest.raises(ValueError, match=rf"mixed\.jsonl:3: .*{error}"), db_context(path) as conn:
+        restore_corpus(conn, archive)
+    with db_context(path) as conn:
+        assert [row[0] for row in conn.execute("SELECT id FROM questions")] == [qid]
 
 
 def test_auto_export_publishes_only_committed_state(db, tmp_path, monkeypatch):
