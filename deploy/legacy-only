@@ -1,7 +1,13 @@
-# Use the same on-disk checks as the CLI even if sudo or systemd drops the flag.
+# The installer runs before uv provisions Python. Mirror config.legacy_disabled
+# without changing the calling script's glob options.
 (
-    cd "$REPO"
-    python3 -B -c 'from satprep.config import legacy_disabled
-if legacy_disabled():
-    raise SystemExit("Single-user deployment disabled. See docs/rollout.md.")'
+    shopt -s nullglob dotglob
+    registry="$REPO/data/profiles"
+    entries=("$registry"/*)
+    if [[ ${SATPREP_FAMILY:-} == 1 || -e "$REPO/data/family.db" ||
+          -e "$REPO/data/profile-backups" || ${#entries[@]} -gt 0 ||
+          ( -e "$registry" && ( ! -d "$registry" || ! -r "$registry" || ! -x "$registry" ) ) ]]; then
+        echo "Single-user deployment disabled. See docs/rollout.md." >&2
+        exit 1
+    fi
 )
