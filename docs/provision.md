@@ -18,3 +18,15 @@ After rebuilding the bank, update the same learner in place.
 Refresh is additive. It preserves prior answers, exposure and retired items.
 Omitting a question from the bank does not retire it. Run separately for each
 learner. Rebuild a damaged or empty bank from permitted inputs before retrying.
+
+## Preview the untimed introduction
+
+    uv run satprep profile introduction "$id" --seed first
+
+This checks the learner's own inventory without starting a session. Each of
+the four Reading and Writing domains needs six unseen training questions.
+The preview prefers three easy and three medium questions in each domain.
+Other difficulties, including unlabeled questions, can fill remaining places
+without changing their labels. The same seed repeats the order while the
+inventory stays the same. If a domain is short, add items for that domain
+and refresh the bank. Ordinary practice can continue with available items.
