@@ -41,12 +41,15 @@ from __future__ import annotations
 
 import json
 import logging
+from pathlib import Path
 
 from .. import config
 from ..clock import utc_now
 from . import fingerprint as fpmod
 from .bluebook import historical_correctness, interpret
 from .bluebook import merge_fields as merge_fields
+from .identity import match_question
+from .ingest import upsert_bluebook_occurrence
 from .tagger import diagnose_attempt
 
 LOG = logging.getLogger("satprep.repair")
@@ -67,7 +70,7 @@ def _new_repair_stats() -> dict:
 
 
 def _historical_uid_map(conn) -> dict[str, int]:
-    uid_to_qid: dict[str, int] = {}
+    uid_to_qid = dict(conn.execute("SELECT bluebook_uid, question_id FROM bluebook_occurrences"))
     for row in conn.execute("SELECT id, provenance_json FROM questions WHERE pool='historical'"):
         try:
             uid = json.loads(row["provenance_json"] or "{}").get("bluebook_uid") or ""
@@ -78,8 +81,8 @@ def _historical_uid_map(conn) -> dict[str, int]:
     return uid_to_qid
 
 
-def _decode_record(rec: dict, stats: dict) -> tuple[dict, str]:
-    merged, warnings, path, status = interpret(rec)
+def _decode_record(rec: dict, stats: dict, snapshots) -> tuple[dict, str]:
+    merged, warnings, path, status = interpret(rec, snapshots)
     if status != "failed":
         stats[f"snapshots_{status}"] += 1
     uid = rec.get("uid") or ""
@@ -89,86 +92,57 @@ def _decode_record(rec: dict, stats: dict) -> tuple[dict, str]:
 
 
 def _resolve_question_id(
-    conn, uid_to_qid: dict[str, int], uid: str, fingerprint: str
+    conn, uid_to_qid: dict[str, int], uid: str, fingerprint: str, merged: dict
 ) -> int | None:
     existing_qid = uid_to_qid.get(uid)
     if existing_qid is not None:
         return existing_qid
-    row = conn.execute("SELECT id FROM questions WHERE fingerprint=?", (fingerprint,)).fetchone()
+    row = match_question(conn, merged, fingerprint)
     if row is None:
         return None
     uid_to_qid[uid] = row["id"]
     return row["id"]
 
 
-def _upsert_occurrence(conn, rec: dict, uid: str, fingerprint: str, qid: int) -> None:
-    conn.execute(
-        """INSERT INTO bluebook_occurrences
-             (bluebook_uid, test_name, module, question_number, subject,
-              fingerprint, question_id, answer_status, scraped_at)
-           VALUES (?,?,?,?,?,?,?,?,?)
-           ON CONFLICT(bluebook_uid) DO UPDATE SET
-             test_name=excluded.test_name,
-             module=excluded.module,
-             question_number=excluded.question_number,
-             subject=excluded.subject,
-             fingerprint=excluded.fingerprint,
-             question_id=excluded.question_id,
-             answer_status=excluded.answer_status,
-             scraped_at=excluded.scraped_at""",
-        (
-            uid,
-            rec.get("test_name") or "",
-            rec.get("module") or "",
-            str(rec.get("question_number") or ""),
-            config.SUBJECT,
-            fingerprint,
-            qid,
-            rec.get("answer_status") or "",
-            rec.get("scraped_at") or "",
-        ),
-    )
-
-
-def _repair_record(conn, rec: dict, stats: dict, uid_to_qid: dict[str, int]) -> None:
+def _repair_record(conn, rec: dict, stats: dict, uid_to_qid: dict[str, int], snapshots) -> None:
     if rec.get("subject_bucket") != config.SUBJECT:
         return
     stats["records"] += 1
     uid = rec.get("uid") or ""
-    merged, snap_path = _decode_record(rec, stats)
+    merged, snap_path = _decode_record(rec, stats, snapshots)
     if not merged["correct_letter"]:
         stats["warnings"].append(f"{uid}: no answer key; skipped")
         return
     fingerprint = fpmod.fingerprint(
         merged["passage"], merged["stem"], [choice["text"] for choice in merged["choices"]]
     )
-    qid = _resolve_question_id(conn, uid_to_qid, uid, fingerprint)
+    qid = _resolve_question_id(conn, uid_to_qid, uid, fingerprint, merged)
     if qid is None:
         qid = _insert_question(conn, rec, merged, fingerprint, uid, snap_path)
         stats["rows_inserted"] += 1
     elif _reconcile_question(conn, qid, rec, merged, fingerprint):
         stats["rows_updated"] += 1
-    _upsert_occurrence(conn, rec, uid, fingerprint, qid)
-    stats["occurrences_upserted"] += 1
+    upsert_bluebook_occurrence(conn, rec, fingerprint, qid, stats)
     _ensure_historical_attempt(conn, qid, rec, merged)
 
 
-def repair_bluebook(conn) -> dict:
+def repair_bluebook(conn, *, records=None, snapshots: Path | None = None) -> dict:
     """Reconcile the historical corpus from outputs/ + artifacts/ (idempotent).
 
     Returns a stats dict with counts for every repair action so the CLI can
     report exactly what changed.
     """
     stats = _new_repair_stats()
-    if not config.BLUEBOOK_JSON.exists():
-        LOG.warning("no %s; nothing to repair", config.BLUEBOOK_JSON)
-        return stats
-    records = json.loads(config.BLUEBOOK_JSON.read_text())
+    if records is None:
+        if not config.BLUEBOOK_JSON.exists():
+            LOG.warning("no %s; nothing to repair", config.BLUEBOOK_JSON)
+            return stats
+        records = json.loads(config.BLUEBOOK_JSON.read_text())
     if isinstance(records, dict):
         records = list(records.values())
     uid_to_qid = _historical_uid_map(conn)
     for rec in records:
-        _repair_record(conn, rec, stats, uid_to_qid)
+        _repair_record(conn, rec, stats, uid_to_qid, snapshots)
     stats["duplicate_placements"] = _count_duplicate_placements(conn)
     return stats
 

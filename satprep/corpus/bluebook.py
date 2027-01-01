@@ -2,6 +2,7 @@
 
 import logging
 import re
+from pathlib import Path
 
 from .. import config
 from .parse_snapshot import ParsedQuestion, parse_snapshot
@@ -89,9 +90,13 @@ def merge_fields(parsed: ParsedQuestion, rec: dict) -> tuple[dict, list[str]]:
     return fields, _warnings(fields)
 
 
-def interpret(rec: dict) -> tuple[dict, list[str], str, str]:
+def interpret(rec: dict, snapshots: Path | None = None) -> tuple[dict, list[str], str, str]:
     path = rec.get("html_snapshot_path") or ""
     file = config.REPO_ROOT / path
+    if snapshots is not None and path:
+        file = snapshots / Path(path).name
+        if file.is_symlink() or file.parent != snapshots or file.name == "..":
+            raise ValueError("Invalid private snapshot path.")
     parsed = ParsedQuestion()
     status = "missing"
     if path and file.exists():

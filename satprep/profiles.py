@@ -2,8 +2,9 @@
 
 import json
 import re
+import shutil
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,6 +31,16 @@ class Workspace:
     @property
     def db_path(self) -> Path:
         return self.root / "satprep.db"
+
+    def archive(self, name: str | None = None) -> Path:
+        if name is None:
+            name = "learner-corpus.jsonl"
+        path = self.root / "exports" / name
+        if Path(name).name != name or path.suffix != ".jsonl" or path.is_symlink():
+            raise ProfileError("Expected a private .jsonl filename.")
+        if path.exists() and (not path.is_file() or path.stat().st_nlink != 1):
+            raise ProfileError("Expected a private archive file.")
+        return path
 
     @property
     def nickname(self) -> str:
@@ -157,3 +168,50 @@ def resolve_profile(profile_id: str) -> Workspace:
             raise ProfileError("Profile database must be nonempty and private to one learner.")
         return workspace
     raise ProfileError("Unknown profile ID. Use 'satprep profile list' to find the full ID.")
+
+
+def maintenance_target(profile_id: str) -> Workspace:
+    workspace = resolve_profile(profile_id)
+    for folder in [workspace.root.parent, *(workspace.root / name for name in PRIVATE_DIRS)]:
+        if folder.is_symlink() or not folder.is_dir():
+            raise ProfileError(f"Expected private workspace directory: {folder.name}")
+    with _owner_probe(workspace) as conn:
+        _require_owner(conn, profile_id)
+    return workspace
+
+
+@contextmanager
+def _owner_probe(workspace: Workspace):
+    path = workspace.db_path
+    wal = path.with_suffix(".db-wal")
+    shm = path.with_suffix(".db-shm")
+    if wal.is_symlink() or shm.is_symlink() or wal.exists() != shm.exists():
+        raise ProfileError("Incomplete or linked SQLite sidecars.")
+    if not wal.exists() or not wal.stat().st_size:
+        uri = path.absolute().as_uri() + "?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            yield conn
+        return
+    # Even a read-only SQLite connection writes read marks to live shared memory.
+    with TemporaryDirectory(dir=workspace.root.parent) as directory:
+        snapshot = Path(directory) / path.name
+        before = path.stat().st_mtime_ns, wal.stat().st_mtime_ns
+        shutil.copyfile(path, snapshot)
+        shutil.copyfile(wal, snapshot.with_suffix(".db-wal"))
+        if before != (path.stat().st_mtime_ns, wal.stat().st_mtime_ns):
+            raise ProfileError("Database changed during preflight. Retry the command.")
+        with closing(sqlite3.connect(snapshot)) as conn:
+            yield conn
+
+
+def _require_owner(conn, profile_id: str) -> None:
+    if database_owner(conn) != profile_id:
+        raise ProfileError("Profile owner mismatch.")
+
+
+@contextmanager
+def maintenance_connection(workspace: Workspace):
+    with db_context(workspace.db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _require_owner(conn, workspace.profile_id)
+        yield conn

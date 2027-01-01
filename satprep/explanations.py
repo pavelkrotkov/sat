@@ -40,6 +40,7 @@ from .corpus.tagger import _tokens as _corpus_tokens
 from .corpus.tagger import diagnose_error, reasoning_tags
 from .corpus.tags import effective_tags
 from .profiles import database_owner
+from .reviews import coaching_review
 
 log = logging.getLogger(__name__)
 
@@ -636,13 +637,6 @@ def _parse_llm_json(text: str) -> dict | None:
 # ---------------------------------------------------------------------------
 
 
-def _explanation_index(conn) -> dict:
-    # The legacy index may contain personal review pages, even for identical questions.
-    if conn is not None and database_owner(conn) is not None:
-        return {}
-    return _load_index(_repo_root())
-
-
 def explain_error(
     *,
     question_id: int,
@@ -676,7 +670,9 @@ def explain_error(
     # 2. Retrieval. Pass question_fingerprint so non-matching question-review
     # pages are excluded from the retrieved set; a review for a different
     # question would otherwise crowd out the more relevant tactic pages.
-    index = _explanation_index(conn)
+    # The legacy index may contain personal reviews, even for identical questions.
+    private = conn is not None and database_owner(conn) is not None
+    index = {} if private else _load_index(_repo_root())
     kb_pages = _retrieve_pages(
         index,
         task_tags=effective,
@@ -696,11 +692,31 @@ def explain_error(
         kb_pages=kb_pages,
     )
 
+    if private:
+        allow_llm = allow_llm and os.getenv("SAT_REPORT_LLM") == "1"
+        review = coaching_review(conn, question_id, question_fingerprint, student_letter)
+        if review:
+            return dataclasses.replace(
+                base,
+                mode="review",
+                model="",
+                tested_task=review.tested_task,
+                tempting_answer=review.tempting_answer,
+                exact_failure=review.exact_failure,
+                correct_reasoning=review.correct_reasoning,
+                confidence=review.confidence,
+                error_taxonomy=review.error_taxonomy,
+            )
     # Without rule evidence, the LLM cannot cite or invent a failure mode.
     if not error_taxonomy:
         return dataclasses.replace(base, mode="abstained", confidence="low", model="")
-    # 4. Optional LLM upgrade.
-    cfg = _llm_configured() if allow_llm else None
+    if not allow_llm:
+        return base
+    return _model_explanation(base, kb_pages, rationale)
+
+
+def _model_explanation(base: Explanation, kb_pages: list[dict], rationale: str) -> Explanation:
+    cfg = _llm_configured()
     if cfg is None:
         return base
     endpoint, model, api_key = cfg
@@ -718,7 +734,7 @@ def explain_error(
         json.JSONDecodeError,
         ValueError,
     ) as e:
-        log.warning("LLM explanation call failed: %s; abstaining", e)
+        log.warning("LLM explanation call failed: %s; abstaining", type(e).__name__)
         return dataclasses.replace(base, mode="abstained", confidence="low", model=model)
     parsed = _parse_llm_json(content)
     if not isinstance(parsed, dict):
