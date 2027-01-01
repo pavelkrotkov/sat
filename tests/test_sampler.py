@@ -200,3 +200,11 @@ def test_transfer_fallback_excludes_memorized_errors(db):
     plan = select_drill(conn, "transfer_drill", count=25, seed="over")
     ids = {i["question_id"] for i in plan["items"]}
     assert not ids & wrong_ids
+
+
+def test_benchmark_skips_unusable_visuals_before_limiting(db):
+    conn, _ = db
+    add_question(conn, stem="Based on the table, which changed?", pool="protected_benchmark")
+    valid = add_question(conn, stem="Choose the best transition.", pool="protected_benchmark")
+    plan = select_drill(conn, "fresh_benchmark", count=2)
+    assert [item["question_id"] for item in plan["items"]] == [valid]

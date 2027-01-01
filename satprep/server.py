@@ -161,6 +161,14 @@ def _practice_images(request):
     return workspace.root / "images" if workspace else config.IMAGES_DIR
 
 
+def _require_practice_item(workspace, question):
+    if not question.is_displayable:
+        raise HTTPException(
+            409, "This item is incomplete. Start a new drill. No answer was recorded."
+        )
+    _require_visible(workspace, question.images, question.visuals)
+
+
 def _require_visible(workspace, images, visuals):
     names = [v["file"] for v in visuals if v["kind"] == "image"] if visuals else images
     if any(family.figure_path(workspace, Path(name).name) is None for name in names):
@@ -217,7 +225,7 @@ def question(request: Request, sid: str, idx: int, conn=Conn):
     if q is None:
         return RedirectResponse("/start", status_code=303)
     if request and hasattr(request.state, "workspace"):
-        _require_visible(request.state.workspace, q.images, q.visuals)
+        _require_practice_item(request.state.workspace, q)
     return templates.TemplateResponse(
         request,
         "question.html",
@@ -268,7 +276,7 @@ def answer(
         q = load_question(conn, question_id)
         if q is None:
             raise HTTPException(404)
-        _require_visible(request.state.workspace, q.images, q.visuals)
+        _require_practice_item(request.state.workspace, q)
     submit_answer(conn, sid, question_id, letter, confidence, elapsed_ms)
     _commit(conn)
     state = session_progress(conn, sid)

@@ -187,12 +187,12 @@ def select_drill(
 
     if mode == "fresh_benchmark":
         n = count or config.DEFAULT_DRILL_SIZE
-        rows = conn.execute(
-            """SELECT * FROM questions
-               WHERE active=1 AND pool='protected_benchmark' AND seen_benchmark=0"""
-        ).fetchall()
-        rng.shuffle(rows)
-        rows = rows[:n]
+        ids = [
+            q.id
+            for q in iter_active(conn, pools=("protected_benchmark",), displayable_only=True)
+            if not q.seen_benchmark
+        ]
+        rng.shuffle(ids)
         return {
             "session_id": "",
             "mode": mode,
@@ -200,12 +200,12 @@ def select_drill(
             "algo_version": ALGO_VERSION,
             "items": [
                 {
-                    "question_id": r["id"],
+                    "question_id": qid,
                     "weight": None,
                     "why": [["protected-benchmark-item", 0.0]],
                     "bucket": "protected_unseen",
                 }
-                for r in rows
+                for qid in ids[:n]
             ],
         }
 
