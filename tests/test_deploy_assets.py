@@ -93,7 +93,8 @@ def test_sync_never_sends_the_database():
     to it would create state that the application cannot merge."""
     body = _code(DEPLOY / "sync-to-server.sh")
     assert "satprep.db" not in body
-    assert "satprep ingest" in body, "ingest must run on the far side"
+    assert "remote ingest" in body and "satprep.maintenance" in body
+    assert "--delete" not in body
 
 
 def test_sync_requires_the_actual_server_host():
