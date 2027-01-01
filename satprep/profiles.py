@@ -81,6 +81,15 @@ def check_assets(conn: sqlite3.Connection, files: dict[str, str]) -> None:
             raise ProfileError("Missing question figure.")
 
 
+def database_owner(conn) -> str | None:
+    if not conn.execute("SELECT 1 FROM sqlite_schema WHERE name='profile_owner'").fetchone():
+        return None
+    owners = conn.execute("SELECT profile_id FROM profile_owner").fetchall()
+    if len(owners) != 1 or not owners[0][0]:
+        raise ProfileError("Missing or ambiguous database owner.")
+    return owners[0][0]
+
+
 def bind_owner(conn, profile_id: str) -> None:
     """Bind only at creation or explicit adoption. Never infer ownership during backup."""
     conn.execute(

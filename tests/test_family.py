@@ -2,6 +2,7 @@
 
 import asyncio
 import sqlite3
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
@@ -11,7 +12,7 @@ import pytest
 from bs4 import BeautifulSoup
 from conftest import add_question
 
-from satprep import config, family, profiles, server
+from satprep import config, explanations, family, profiles, reports, server
 from satprep.db import db_context
 from satprep.training.sessions import create_session
 
@@ -114,7 +115,9 @@ def test_access_lifetime_and_privilege(app, parent, monkeypatch):
     b.visit(base.replace("practice", "parent"), 403, nickname="Bad", pin="123456")
     b.visit(base + "/begin", 400, mode="fresh_benchmark")
     b.visit(base + "/begin", 409, mode="error_clinic")
-    for route in ("/reports", "/figures/secret", "/admin", "/admin/tags/1", "/benchmark"):
+    b.visit("/reports", 404)
+    b.visit(base + "/reports")
+    for route in ("/figures/secret", "/admin", "/admin/tags/1", "/benchmark"):
         b.visit(route, 404)
         b.visit(base + route, 404)
     b.visit("/reports/generate", 404, generate="yes")
@@ -373,3 +376,146 @@ def test_rejected_credential_commit_restores_filesystem(app, parent, monkeypatch
     assert learner.nickname == "One"
     student.visit(base + "/")
     admin.login(learner.profile_id, "765432")
+
+
+@pytest.fixture
+def students(app, parent):
+    admin, manage = parent
+    admin.visit(manage, 303, nickname="Two", pin="987654")
+    students = []
+    for learner in profiles.list_profiles():
+        browser = Browser(app)
+        base = browser.login(
+            learner.profile_id, "765432" if learner.nickname == "One" else "987654"
+        )
+        with db_context(learner.db_path) as db:
+            qid = add_question(
+                db,
+                pool="historical",
+                passage=f"Private {learner.nickname}",
+                choices=["always true", "sometimes true", "third", "fourth"],
+                correct="B",
+                images=["legacy/graph.svg"],
+                rationale=f"Evidence {learner.nickname}",
+            )
+            db.execute(
+                """INSERT INTO attempts(session_id, question_id, chosen_letter, correct,
+                confidence, time_ms, mode, attempted_at) VALUES ('first', ?, 'A', 0, 2, 42000,
+                'targeted_drill', '2026-03-01T00:00:00+00:00')""",
+                (qid,),
+            )
+        (learner.root / "images/graph.svg").write_text(f"<svg>{learner.nickname}</svg>")
+        students.append((learner, browser, base))
+    return students
+
+
+def test_private_figures(students):
+    for (learner, browser, base), (other, foreign, _) in zip(
+        students, reversed(students), strict=True
+    ):
+        drill = browser.visit(base + "/begin", 303, mode="error_clinic", count=1)
+        question = BeautifulSoup(browser.visit(drill), "html.parser")
+        url = question.select_one("img")["src"]
+        assert browser.visit(url) == f"<svg>{learner.nickname}</svg>"
+        assert browser.headers["cache-control"] == "no-store"
+        foreign.visit(url, 403)
+        browser.visit("/figures/graph.svg", 404)
+        browser.visit(base + "/figures/../satprep.db", 404)
+        (learner.root / "images/linked.svg").symlink_to(other.root / "images/graph.svg")
+        browser.visit(base + "/figures/linked.svg", 404)
+        browser.visit(base.replace("practice", "logout"), 303, logout=1)
+        browser.visit(url, 403)
+
+
+def _generate(student):
+    _, browser, base = student
+    return browser.visit(base + "/reports/generate", 303, submit=1)
+
+
+def test_colliding_reports(students, monkeypatch):
+    monkeypatch.setenv("SAT_REPORT_LLM", "1")
+    monkeypatch.setenv("SAT_EXPLAIN_API_KEY", "synthetic")
+    monkeypatch.setattr(reports, "_default_report_name", lambda run: f"weekly-20260301-{run}.html")
+    monkeypatch.setattr(explanations, "_load_index", lambda _: pytest.fail("shared index"))
+    prompts = []
+    opened = []
+    connect = reports.connect
+
+    def check_leases():
+        for learner, _, _ in students:
+            with db_context(learner.db_path) as db:
+                assert reports.generation_in_progress(db)
+                assert reports.run_report_generation(db).status == reports.IN_PROGRESS
+
+    barrier = threading.Barrier(2, action=check_leases, timeout=10)
+
+    def heartbeat(path):
+        opened.append(Path(path))
+        return connect(path)
+
+    def model(endpoint, model, key, messages):
+        prompts.append(messages[-1]["content"])
+        barrier.wait()
+        return "{}"
+
+    monkeypatch.setattr(reports, "connect", heartbeat)
+    monkeypatch.setattr(explanations, "_call_llm", model)
+    with ThreadPoolExecutor() as pool:
+        links = list(pool.map(_generate, students))
+    assert set(opened) == {learner.db_path for learner, _, _ in students}
+    assert not config.DB_PATH.exists()
+    for i, (learner, browser, base) in enumerate(students):
+        other, foreign, _ = students[1 - i]
+        assert links[i] == base + "/reports/weekly-20260301-1.html"
+        assert links[i] in browser.visit(base + "/reports")
+        html = browser.visit(links[i])
+        assert "Private " + learner.nickname in html
+        assert "Private " + other.nickname not in html
+        assert any(
+            "Evidence " + learner.nickname in prompt and "Evidence " + other.nickname not in prompt
+            for prompt in prompts
+        )
+        foreign.visit(links[i], 403)
+        (learner.root / "reports/orphan.html").write_text("Unregistered")
+        browser.visit(base + "/reports/orphan.html", 404)
+        browser.visit(base + "/reports/../satprep.db", 404)
+        with db_context(learner.db_path) as db:
+            assert reports.get_report_watermark(db) == 1
+            assert reports.latest_report(db) == learner.root / "reports/weekly-20260301-1.html"
+        browser.visit(base.replace("practice", "logout"), 303, logout=1)
+        browser.visit(links[i], 403)
+
+
+def test_private_report_retry(students, monkeypatch):
+    first, second = students
+    learner, browser, base = first
+    other, _, _ = second
+    monkeypatch.delenv("SAT_REPORT_LLM", raising=False)
+    monkeypatch.setenv("SAT_EXPLAIN_API_KEY", "synthetic")
+    monkeypatch.setattr(
+        explanations, "_call_llm", lambda *args: pytest.fail("unexpected model call")
+    )
+    with db_context(learner.db_path) as db:
+        reports.mark_report_dirty(db, 1)
+    write = reports._atomic_write
+
+    def fail_one(path, content):
+        if path.parent == learner.root / "reports":
+            raise OSError("write failure")
+        write(path, content)
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor() as pool:
+        patch.setattr(reports, "_atomic_write", fail_one)
+        failed, success = pool.map(_generate, students)
+    assert failed == base + "/reports?status=failed"
+    assert success.endswith(".html")
+    with db_context(other.db_path) as db:
+        assert reports.get_report_watermark(db) == 1
+        assert not db.execute("SELECT * FROM report_dirty_events").fetchall()
+    with db_context(learner.db_path) as db:
+        assert reports.get_report_watermark(db) == 0
+        assert db.execute("SELECT attempt_id FROM report_dirty_events").fetchone()[0] == 1
+    assert learner.nickname in browser.visit(_generate(first))
+    with db_context(learner.db_path) as db:
+        assert reports.get_report_watermark(db) == 1
+        assert not db.execute("SELECT * FROM report_dirty_events").fetchall()
