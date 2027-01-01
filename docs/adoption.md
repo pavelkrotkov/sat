@@ -31,10 +31,18 @@ the original installation including raw sources, configuration and knowledge
 base separately. Keep the snapshot offline and private. Do not open its
 database directly. This command does not change service routing.
 
-Compare dashboard, history, open drill, reports and figures before allowing
-new writes. A retained snapshot or existing target blocks repeat adoption.
-On failure keep writers stopped while inspecting the printed paths. Do not
-remove the snapshot or create a replacement learner to bypass the guard.
+Verify the adopted workspace directly. Use the profile stats command above,
+compare the attempt count to the original, and check the files under the
+printed target against the retained inventory. The legacy web server still
+reads the original database and global files. It cannot verify adoption.
+Keep profile access disabled until the household rehearsal compares the
+dashboard, open drill, history, reports and figures via the new profile.
+
+On failure keep writers stopped while inspecting the printed paths. If the
+snapshot was retained but publication failed, retry the exact apply command
+with the original ID and nickname. A fresh snapshot must match the retained
+inventory and files. A different source, another ID or an existing learner
+at the target blocks publication. Never remove a snapshot to bypass the guard.
 
 ## Rollback before new practice
 

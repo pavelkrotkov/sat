@@ -134,6 +134,11 @@ def test_failed_publication_keeps_legacy_and_snapshot(legacy, monkeypatch):
     with pytest.raises(OSError, match="cutover"):
         adopt(config.DB_PATH, "Twin", "c" * 32)
     assert not profiles.list_profiles()
+    monkeypatch.setattr(Path, "rename", original)
+    with pytest.raises(profiles.ProfileError, match="Snapshot differs"):
+        adopt(config.DB_PATH, "Other", "d" * 32)
+    result = adopt(config.DB_PATH, "Twin", "c" * 32)
+    assert profiles.resolve_profile("c" * 32) == result
     with (
         db_context(config.DB_PATH) as original_db,
         db_context(config.DATA_DIR / "legacy-adoption/learner/satprep.db") as backup,
@@ -153,3 +158,21 @@ def test_missing_or_blank_source_cannot_be_adopted(tmp_path, monkeypatch):
     with db_context(source), pytest.raises(profiles.ProfileError, match="attempts"):
         adopt(source, "Twin", "a" * 32)
     assert not (tmp_path / "profiles").exists()
+
+
+def test_unreadable_directory_aborts_before_publication(legacy, monkeypatch):
+    private = config.IMPORT_DIR / "private"
+    private.mkdir()
+    (private / "history.json").write_text("{}")
+    original = Path.iterdir
+
+    def denied(path):
+        if path == private:
+            raise PermissionError(path)
+        return original(path)
+
+    monkeypatch.setattr(Path, "iterdir", denied)
+    with pytest.raises(PermissionError):
+        adopt(config.DB_PATH, "Example", "a" * 32)
+    assert not (config.DATA_DIR / "legacy-adoption").exists()
+    assert not profiles.list_profiles()

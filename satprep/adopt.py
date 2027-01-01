@@ -26,11 +26,17 @@ def _inventory(roots: dict[str, Path]) -> dict[str, str]:
     for folder, root in roots.items():
         if root.is_symlink() or (root.exists() and not root.is_dir()):
             raise ProfileError(f"Expected private directory: {root}")
-        for path in root.rglob("*"):
-            if path.is_symlink() or not (path.is_dir() or path.is_file()):
+        pending = list(root.iterdir()) if root.exists() else []
+        while pending:
+            path = pending.pop()
+            if path.is_symlink():
                 raise ProfileError(f"Unsupported private file: {path}")
-            if path.is_file():
+            if path.is_dir():
+                pending.extend(path.iterdir())
+            elif path.is_file():
                 files[str(Path(folder) / path.relative_to(root))] = _digest(path)
+            else:
+                raise ProfileError(f"Unsupported private file: {path}")
     return files
 
 
@@ -107,7 +113,7 @@ def adopt(source: Path, nickname: str, apply: str | None = None) -> Workspace:
     registry = source.parent / "profiles"
     target = Workspace(registry / profile_id)
     print(f"Source {source}\nSnapshot {snapshot}\nTarget {target.root}")
-    if snapshot.exists() or target.root.exists() or any(registry.glob("*/adopted")):
+    if target.root.exists() or any(registry.glob("*/adopted")):
         raise ProfileError("Adoption or target already exists. Inspect before continuing.")
 
     # backup() needs a separate reader while the reservation excludes competing writers.
@@ -126,7 +132,14 @@ def adopt(source: Path, nickname: str, apply: str | None = None) -> Workspace:
             return target
         registry.mkdir(exist_ok=True)
         (pending / "inventory.json").write_text(json.dumps(files, sort_keys=True))
-        pending.rename(snapshot)
+        if snapshot.exists():
+            if (
+                json.loads((snapshot / "inventory.json").read_text()) != files
+                or _inventory({"": snapshot / "learner"}) != files
+            ):
+                raise ProfileError("Snapshot differs. Inspect the failed adoption before retrying.")
+        else:
+            pending.rename(snapshot)
         candidate = Path(temp) / "profile"
         shutil.copytree(snapshot / "learner", candidate)
         if _inventory({"": candidate}) != files:
