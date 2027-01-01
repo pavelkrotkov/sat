@@ -3,8 +3,11 @@
 import asyncio
 import sqlite3
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from contextvars import ContextVar
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -409,7 +412,14 @@ def students(app, parent):
     return students
 
 
+def _check_stale_links(students, links):
+    for (_, browser, base), url in zip(students, links, strict=True):
+        browser.visit(base.replace("practice", "logout"), 303, logout=1)
+        browser.visit(url, 403)
+
+
 def test_private_figures(students):
+    links = []
     for (learner, browser, base), (other, foreign, _) in zip(
         students, reversed(students), strict=True
     ):
@@ -423,8 +433,8 @@ def test_private_figures(students):
         browser.visit(base + "/figures/../satprep.db", 404)
         (learner.root / "images/linked.svg").symlink_to(other.root / "images/graph.svg")
         browser.visit(base + "/figures/linked.svg", 404)
-        browser.visit(base.replace("practice", "logout"), 303, logout=1)
-        browser.visit(url, 403)
+        links.append(url)
+    _check_stale_links(students, links)
 
 
 def _generate(student):
@@ -432,36 +442,51 @@ def _generate(student):
     return browser.visit(base + "/reports/generate", 303, submit=1)
 
 
+def _check_renewal(learner):
+    with db_context(learner.db_path) as db:
+        assert reports.generation_in_progress(db)
+        assert reports.run_report_generation(db).status == reports.IN_PROGRESS
+        sql = "SELECT lease_expires_at FROM report_runs WHERE id=1 AND status='running'"
+        initial = db.execute(sql).fetchone()[0]
+        deadline = time.monotonic() + 8
+        while db.execute(sql).fetchone()[0] <= initial:
+            assert time.monotonic() < deadline, "lease did not advance"
+            time.sleep(0.05)
+
+
 def test_colliding_reports(students, monkeypatch):
     monkeypatch.setenv("SAT_REPORT_LLM", "1")
     monkeypatch.setenv("SAT_EXPLAIN_API_KEY", "synthetic")
     monkeypatch.setattr(reports, "_default_report_name", lambda run: f"weekly-20260301-{run}.html")
     monkeypatch.setattr(explanations, "_load_index", lambda _: pytest.fail("shared index"))
-    prompts = []
+    monkeypatch.setattr(
+        reports, "run_report_generation", partial(reports.run_report_generation, lease_seconds=6)
+    )
+    requester = ContextVar("requester")
+    prompts = {}
     opened = []
     connect = reports.connect
+    barrier = threading.Barrier(2, timeout=10)
 
-    def check_leases():
-        for learner, _, _ in students:
-            with db_context(learner.db_path) as db:
-                assert reports.generation_in_progress(db)
-                assert reports.run_report_generation(db).status == reports.IN_PROGRESS
-
-    barrier = threading.Barrier(2, action=check_leases, timeout=10)
+    def generate(student):
+        requester.set(student[0])
+        return _generate(student)
 
     def heartbeat(path):
         opened.append(Path(path))
         return connect(path)
 
     def model(endpoint, model, key, messages):
-        prompts.append(messages[-1]["content"])
+        learner = requester.get()
+        prompts[learner] = str(messages)
         barrier.wait()
+        _check_renewal(learner)
         return "{}"
 
     monkeypatch.setattr(reports, "connect", heartbeat)
     monkeypatch.setattr(explanations, "_call_llm", model)
     with ThreadPoolExecutor() as pool:
-        links = list(pool.map(_generate, students))
+        links = list(pool.map(generate, students))
     assert set(opened) == {learner.db_path for learner, _, _ in students}
     assert not config.DB_PATH.exists()
     for i, (learner, browser, base) in enumerate(students):
@@ -471,10 +496,9 @@ def test_colliding_reports(students, monkeypatch):
         html = browser.visit(links[i])
         assert "Private " + learner.nickname in html
         assert "Private " + other.nickname not in html
-        assert any(
-            "Evidence " + learner.nickname in prompt and "Evidence " + other.nickname not in prompt
-            for prompt in prompts
-        )
+        assert "Evidence " + learner.nickname in prompts[learner]
+        assert "Evidence " + other.nickname not in prompts[learner]
+        assert "Private " + other.nickname not in prompts[learner]
         foreign.visit(links[i], 403)
         (learner.root / "reports/orphan.html").write_text("Unregistered")
         browser.visit(base + "/reports/orphan.html", 404)
@@ -482,8 +506,20 @@ def test_colliding_reports(students, monkeypatch):
         with db_context(learner.db_path) as db:
             assert reports.get_report_watermark(db) == 1
             assert reports.latest_report(db) == learner.root / "reports/weekly-20260301-1.html"
-        browser.visit(base.replace("practice", "logout"), 303, logout=1)
-        browser.visit(links[i], 403)
+    _check_stale_links(students, links)
+
+
+def test_report_rejects_foreign_directory(students):
+    (learner, _, _), (other, _, _) = students
+    with db_context(learner.db_path) as db:
+        result = reports.run_report_generation(db, reports_dir=other.root / "reports")
+        assert result.status == reports.FAILED
+        assert "learner's reports directory" in result.error
+        assert reports.get_report_watermark(db) == 0
+    with db_context(other.db_path) as db:
+        assert reports.get_report_watermark(db) == 0
+    for owner in (learner, other):
+        assert not list((owner.root / "reports").iterdir())
 
 
 def test_private_report_retry(students, monkeypatch):

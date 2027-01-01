@@ -353,7 +353,10 @@ def _reports_dir(conn, override: Path | None = None) -> Path:
     database = _db_file_path(conn)
     if not database or Path(database).parent.name != owner:
         raise ValueError("Report database does not match its owner.")
-    return Path(database).parent / "reports"
+    directory = Path(database).parent / "reports"
+    if override is not None and Path(override) != directory:
+        raise ValueError("Reports must stay in the learner's reports directory.")
+    return directory
 
 
 def _report_path(name: str, reports_dir: Path) -> Path:
