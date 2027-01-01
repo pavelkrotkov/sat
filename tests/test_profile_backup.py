@@ -1,5 +1,8 @@
+import hashlib
+import json
 import shutil
 import sqlite3
+from pathlib import Path
 
 import pytest
 from conftest import add_attempt, add_question
@@ -149,19 +152,20 @@ def test_failed_cutover_preserves_previous_workspace(pair, monkeypatch):
     first, _ = pair
     saved = backup(first.profile_id)
     first.rename("Updated")
-    before = tree(first.root)
-    path_type = type(first.root)
-    rename = path_type.rename
+    marker = config.DATA_DIR / "access" / first.profile_id
+    marker.write_text("old")
+    before = tree(config.DATA_DIR)
+    rename = Path.rename
 
     def fail_publish(self, target):
         if target == first.root and self.name == first.profile_id:
             raise OSError("publication failed")
         return rename(self, target)
 
-    monkeypatch.setattr(path_type, "rename", fail_publish)
+    monkeypatch.setattr(Path, "rename", fail_publish)
     with pytest.raises(OSError, match="publication failed"):
         restore(first.profile_id, saved)
-    assert tree(first.root) == before
+    assert tree(config.DATA_DIR) == before
 
 
 def test_personal_files_changed_during_copy_cannot_rotate_backup(pair, monkeypatch):
@@ -180,3 +184,57 @@ def test_personal_files_changed_during_copy_cannot_rotate_backup(pair, monkeypat
     with pytest.raises(ProfileError, match="changed"):
         backup(first.profile_id, keep=1)
     assert (saved / first.profile_id / "reports" / "same").read_text() == "first"
+
+
+def test_missing_history_trigger_blocks_rotation_and_restore(pair):
+    first, _ = pair
+    saved = backup(first.profile_id)
+    before = tree(saved.parent)
+    with db_context(first.db_path) as conn:
+        conn.execute("DROP TRIGGER remember_history")
+        add_attempt(conn, add_question(conn), True)
+        conn.execute("DELETE FROM attempts")
+    with pytest.raises(ProfileError, match="trigger"):
+        backup(first.profile_id, keep=1)
+    assert tree(saved.parent) == before
+
+    # Simulate a self-consistent snapshot produced with an incomplete schema.
+    db = saved / first.profile_id / "satprep.db"
+    shutil.copyfile(first.db_path, db)
+    manifest = saved / "manifest.json"
+    entries = json.loads(manifest.read_text())
+    entries["satprep.db"] = hashlib.sha256(db.read_bytes()).hexdigest()
+    manifest.write_text(json.dumps(entries))
+    first.rename("Updated")
+    with pytest.raises(ProfileError, match="trigger"):
+        restore(first.profile_id, saved)
+    assert first.nickname == "Updated"
+
+
+def test_failed_access_revocation_rolls_back_workspace(pair, monkeypatch):
+    first, _ = pair
+    prepare(first, "first")
+    saved = backup(first.profile_id)
+    first.rename("Updated")
+    before = tree(config.DATA_DIR)
+    unlink = Path.unlink
+
+    def fail_revocation(self, **kwargs):
+        if self == config.DATA_DIR / "access" / first.profile_id:
+            raise PermissionError("revocation failed")
+        return unlink(self, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", fail_revocation)
+    with pytest.raises(PermissionError, match="revocation failed"):
+        restore(first.profile_id, saved)
+    assert tree(config.DATA_DIR) == before
+
+
+def test_relative_data_directory(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(config, "DATA_DIR", Path("relative"))
+    first = create_profile("Original")
+    saved = backup(first.profile_id)
+    first.rename("Updated")
+    restore(first.profile_id, saved)
+    assert first.nickname == "Original"

@@ -64,7 +64,7 @@ def _verify(root: Path, profile_id: str, entries: dict[str, str]) -> int:
     nickname = workspace.nickname
     if not nickname.strip() or not nickname.isprintable():
         raise ProfileError("Invalid nickname.")
-    uri = workspace.db_path.as_uri() + "?mode=ro&immutable=1"
+    uri = workspace.db_path.absolute().as_uri() + "?mode=ro&immutable=1"
     with closing(sqlite3.connect(uri, uri=True)) as conn:
         if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
             raise ProfileError("Database integrity check failed.")
@@ -72,6 +72,10 @@ def _verify(root: Path, profile_id: str, entries: dict[str, str]) -> int:
             raise ProfileError("Broken database reference.")
         if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
             raise ProfileError("Unexpected schema version.")
+        if not conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='remember_history' AND tbl_name='attempts'"
+        ).fetchone():
+            raise ProfileError("Missing attempt history trigger.")
         owners = conn.execute("SELECT profile_id, has_history FROM profile_owner").fetchall()
         count = conn.execute("SELECT count(*) FROM attempts").fetchone()[0]
         if owners != [(profile_id, int(count > 0))]:
@@ -82,7 +86,7 @@ def _verify(root: Path, profile_id: str, entries: dict[str, str]) -> int:
 
 def _snapshot(workspace: Workspace, root: Path) -> dict[str, str]:
     entries = _inventory(workspace.root, live=True)
-    uri = workspace.db_path.as_uri() + "?mode=ro"
+    uri = workspace.db_path.absolute().as_uri() + "?mode=ro"
     with (
         closing(sqlite3.connect(uri, uri=True)) as source,
         closing(sqlite3.connect(Workspace(root).db_path)) as target,
@@ -131,12 +135,14 @@ def _publish(root: Path, destination: Path) -> None:
     previous = destination.with_name(f".before-{destination.name}-{uuid4().hex}")
     if destination.is_symlink():
         raise ProfileError("Linked restore target.")
-    (config.DATA_DIR / "access" / destination.name).unlink(missing_ok=True)
     if destination.exists():
         destination.rename(previous)
     try:
         root.rename(destination)
+        (config.DATA_DIR / "access" / destination.name).unlink(missing_ok=True)
     except OSError:
+        if not root.exists():
+            destination.rename(root)
         if previous.exists():
             previous.rename(destination)
         raise
@@ -144,7 +150,10 @@ def _publish(root: Path, destination: Path) -> None:
 
 def restore(profile_id: str, generation: Path) -> None:
     store = _store(profile_id)
-    if not _GENERATION.fullmatch(generation.name) or generation.absolute().parent != store:
+    if (
+        not _GENERATION.fullmatch(generation.name)
+        or generation.absolute().parent != store.absolute()
+    ):
         raise ProfileError("Expected a generation for the requested profile.")
     source = generation / profile_id
     manifest = generation / "manifest.json"
