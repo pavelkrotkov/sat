@@ -140,3 +140,19 @@ def test_failed_nickname_publication_preserves_original(registry, monkeypatch):
         workspace.rename("Changed")
     assert profiles.resolve_profile(workspace.profile_id).nickname == "Original"
     assert set(workspace.root.iterdir()) == before
+
+
+def test_failed_profile_creation_removes_only_staged_files(registry, monkeypatch):
+    existing = profiles.create_profile("Existing")
+    marker = existing.root / "reports" / "saved.txt"
+    marker.write_text("preserved")
+
+    def failed_publish(self, target):
+        raise OSError("publication failed")
+
+    monkeypatch.setattr(Path, "rename", failed_publish)
+    with pytest.raises(OSError, match="publication failed"):
+        profiles.create_profile("Incomplete")
+    assert list((registry / "profiles").iterdir()) == [existing.root]
+    assert marker.read_text() == "preserved"
+    assert profiles.resolve_profile(existing.profile_id).nickname == "Existing"

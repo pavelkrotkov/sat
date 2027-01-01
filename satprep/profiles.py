@@ -3,6 +3,7 @@
 import re
 from dataclasses import dataclass
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import uuid4
 
 from . import config
@@ -48,14 +49,16 @@ def _nickname(value: str) -> str:
 
 def create_profile(nickname: str) -> Workspace:
     name = _nickname(nickname)
-    workspace = Workspace(config.DATA_DIR / "profiles" / uuid4().hex)
-    workspace.root.mkdir(mode=0o700, parents=True)
-    for directory in ("reports", "images", "imports", "exports"):
-        (workspace.root / directory).mkdir()
-    with db_context(workspace.db_path):
-        pass
-    workspace.rename(name)
-    return workspace
+    registry = config.DATA_DIR / "profiles"
+    registry.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(dir=registry) as directory:
+        staging = Workspace(Path(directory))
+        for folder in ("reports", "images", "imports", "exports"):
+            (staging.root / folder).mkdir()
+        with db_context(staging.db_path):
+            pass
+        staging.rename(name)
+        return Workspace(staging.root.rename(registry / uuid4().hex))
 
 
 def list_profiles() -> list[Workspace]:
