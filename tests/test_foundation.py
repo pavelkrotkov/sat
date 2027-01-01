@@ -84,3 +84,23 @@ def test_short_foundation_coaches_and_resumes_without_using_reserved_items(app, 
             conn.execute("SELECT difficulty FROM questions WHERE id=?", (unknown,)).fetchone()[0]
             == ""
         )
+
+
+def test_same_seed_respects_opposing_histories_before_either_learner_starts(parent):
+    (one,) = profiles.list_profiles()
+    admin, manage = parent
+    admin.visit(manage, 303, nickname="Two", pin="987654")
+    two = next(p for p in profiles.list_profiles() if p != one)
+
+    with db_context(one.db_path) as first, db_context(two.db_path) as second:
+        levels = ["easy"] * 5 + ["medium"] * 4
+        ids = [item(first, "", i, difficulty=d) for i, d in enumerate(levels)]
+        assert ids == [item(second, "", i, difficulty=d) for i, d in enumerate(levels)]
+        x, y = ids[:2]
+        add_attempt(first, x, False, session_id="hist:first")
+        add_attempt(first, x, True, session_id="hist:second")
+        add_attempt(second, y, False)
+
+        for conn, learner, seen in [(first, one, x), (second, two, y)]:
+            selected = plan_foundation(conn, learner.root / "images", seed="same")
+            assert set(selected) == set(ids) - {seen}
