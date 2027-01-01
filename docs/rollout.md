@@ -11,7 +11,7 @@ revision, commands, pass counts and failures in the release review. To repeat
 the deployment and cross-feature checks separately, run
 
 ```sh
-uv run pytest -q tests/test_rollout.py tests/test_profiles.py tests/test_adopt.py tests/test_deploy_assets.py tests/test_maintenance.py tests/test_profile_reports.py
+uv run pytest -q tests/test_rollout.py tests/test_household.py tests/test_profiles.py tests/test_adopt.py tests/test_deploy_assets.py tests/test_maintenance.py tests/test_profile_reports.py
 ```
 
 The rehearsal compares the full dashboard before and after adoption, provisions
@@ -57,58 +57,70 @@ on the approved host.
    reports and images, confirm the other learner is unchanged and require
    a fresh login for the restored ID.
 
-## Install just the serving unit on a clean Linux host
+## Install or upgrade on Linux
 
-After local verification stop the test listener. Skip the single-user installer.
-Run the following from the serving checkout as its unprivileged owner, with
-`uv` on PATH. Use absolute paths containing only letters, digits, dots,
-underscores, slashes and hyphens. Keep the initial binding on loopback.
-The unit requires both writable directories to exist before it starts.
+After local verification stop the listener and any existing household timer
+and jobs. Review existing systemd overrides. Use the unprivileged owner of
+the checkout, private data and installed uv. Use simple absolute paths
+without spaces or shell metacharacters. Run from the serving checkout.
 
-```bash
-set -eu
-umask 077
-uv sync --frozen --extra bank
-mkdir -p data exports
-unit=$(mktemp "$PWD/data/satprep.service.XXXXXX")
-sed -e "s|__DIR__|$PWD|g" -e "s|__USER__|$(id -un)|g" \
-    -e "s|__UV__|$(command -v uv)|g" -e 's|__HOST__|127.0.0.1|g' \
-    -e 's|__PORT__|8765|g' -e '/^\[Service\]$/a Environment=SATPREP_FAMILY=1' \
-    deploy/satprep.service > "$unit"
-cat "$unit"
-```
-
-Review the paths, service account, household flag and command. Confirm there
-are no leftover placeholders. Install only this file on the clean host.
-
-```bash
-sudo install -m 0644 "$unit" /etc/systemd/system/satprep.service
-sudo systemctl daemon-reload
-sudo systemctl enable --now satprep.service
-systemctl cat satprep.service
+```sh
+sudo deploy/install.sh --household
+systemctl cat satprep.service satprep-household.service
 systemctl is-active satprep.service
-systemctl list-timers --all satprep-backup.timer
+systemctl list-timers --all satprep-household.timer satprep-backup.timer
+sudo systemctl start satprep-household.service
+.venv/bin/python -m satprep.household status
 ```
 
-The legacy backup service and timer should be absent. If previously installed,
-run `sudo systemctl disable --now satprep-backup.timer` and
-`sudo systemctl stop satprep-backup.service` before setup. Check that the
-picker opens locally and the legacy admin page returns 404. Use the reviewed
-unit with the approved private interface in place of loopback only after
-applying the network restrictions below.
+The installer disables the legacy timer if present, syncs the bank extra,
+and restarts the household listener and persistent daily timer. Confirm
+loopback binding, service owner, private writable paths, household flag,
+and no legacy schedule. Verify the picker, closed legacy admin routes and
+both clients after restart. Before setting an explicit private
+`SATPREP_BIND`, restrict the port to trusted devices. Plain HTTP exposes
+PINs and cookies. Never forward the port publicly.
 
-## Cutover and jobs
+## Nightly maintenance
 
-For an existing service, stop the test listener. Only after checks pass, set
-`Environment=SATPREP_FAMILY=1` under `[Service]` in the serving unit override.
-Inspect the effective bind address and writable data path. Restrict the port
-to trusted devices before starting. Plain HTTP exposes PINs and cookies.
-Never forward the port publicly. Reload systemd, restart the service, check
-the household picker and verify that unauthenticated legacy routes stay closed.
-Check both clients again after restart.
+Every run discovers full IDs again, including learners with no attempts.
+It runs [reports](profile-reports.md) before [profile backups](profile-backup.md),
+then snapshots household credentials and roster separately. Check the
+private `status` output against `.venv/bin/satprep profile list`. Each job
+retains its latest result and UTC success and failure times when available.
+Treat a lingering running result after exit as interrupted. Any failure
+returns nonzero. Other owners continue. Never publish status or private logs.
 
-Schedule [profile backups](profile-backup.md) and [reports](profile-reports.md)
-per full ID. Verify the first run and retained output for every learner.
+For off-host copies, mount a trusted encrypted volume, for example at
+`/mnt/vault`, and provision an owner-only directory (0700) immediately
+inside it. Verify mount identity before enabling transfers. With
+`sudo systemctl edit satprep-household.service`, replace the sample paths
+with the real absolute paths from the unit and volume.
+
+```ini
+[Service]
+ReadWritePaths=-/mnt/vault/sat
+ExecStart=
+ExecStart=/srv/sat/.venv/bin/python -B -m satprep.household run --replica /mnt/vault/sat
+```
+
+Reload systemd, start the job and check the replica before relying on it.
+Without this option, snapshots stay local. A missing mount, invalid copy
+or conflicting generation fails transfer without replacing prior copies.
+Repair the cause (for example restore a missing figure from the same ID's
+verified snapshot, or reconnect the mount). Run as the service owner.
+
+```sh
+.venv/bin/python -m satprep.household retry --replica /mnt/vault/sat
+.venv/bin/python -m satprep.household status
+```
+
+Omit the replica option on local-only installations. Retry only revisits
+failed or interrupted jobs. A transfer retry reuses the saved generation.
+After a delayed report succeeds, run a fresh cycle to capture it. Check
+that every ID and the family snapshot have a verified generation before
+retiring a recovery set. See [recovery and retention](profile-backup.md#household-recovery).
+
 Use [profile sync](../deploy/README.md#keeping-the-corpus-current) with a
 verified source marker and preview. Use `uv run --frozen --no-sync python -m satprep.maintenance` for
 per-ID ingest, repair, analysis and corpus operations. A corpus archive alone

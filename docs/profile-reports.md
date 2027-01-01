@@ -6,7 +6,8 @@ with registered profiles require exactly one explicit learner per invocation.
 
 ## Scheduled or manual reports
 
-Run one job per learner from the installed environment. Pass a fixed full ID
+The [household timer](rollout.md#nightly-maintenance) discovers learners automatically.
+For manual scheduling run one job per learner from the installed environment. Pass a fixed full ID
 as a separate argument in each job. Both entry points use the same database
 lease, checkpoint and private reports directory as the web UI.
 

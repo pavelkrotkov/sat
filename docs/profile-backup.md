@@ -1,8 +1,8 @@
 # Backing up a learner
 
 Run from the repository root. Use a full ID from `satprep profile list`.
-Schedule one invocation per ID, including learners with no attempts. Run one
-backup at a time per learner. The existing `deploy/backup.sh` and its timer
+The [household timer](rollout.md#nightly-maintenance) covers all IDs,
+including learners with no attempts. Avoid overlapping manual backups. The existing `deploy/backup.sh` and its timer
 continue to cover only the single-user installation.
 
 ```sh
@@ -73,3 +73,41 @@ Restore invalidates the selected learner's access marker. Require a fresh
 login. Household credentials in `data/family.db` and login markers under
 `data/access/` stay outside learner snapshots. Household credentials need
 separate recovery after loss of the entire installation.
+
+## Household recovery
+
+Keep data and replicas outside version control, under private access.
+Snapshots contain plain-text history, reports, figures and private imports.
+The separate `data/profile-backups/family/` generations hold a roster
+and PIN verifiers with logins cleared. Encrypt and protect these as
+credentials. Local jobs retain 30 verified generations per owner. Monitor
+space including [old Bluebook batches](../deploy/README.md#keeping-the-corpus-current).
+Replica generations never expire automatically. After a successful restore
+rehearsal, retire old sets according to your retention policy, preserving
+at least the current and previous complete verified sets.
+
+Stop writers, sync and all three units before restoring. For one damaged
+learner use [offline recovery](#offline-recovery) above. For disk loss
+use a clean checkout of the matching revision and a provisioned environment.
+Return the trusted replica's owner directories under `data/profile-backups/`,
+including `family/`. Do not copy access markers, job status or live databases.
+Check the chosen family generation's `owners.json` against your private roster.
+Select one verified generation per full ID. The snapshots are independent,
+so compare counts and timestamps with trusted records before choosing.
+
+```sh
+umask 077
+.venv/bin/python -m satprep.profile_backup restore-registry "$family_generation" "$first_generation" "$second_generation"
+.venv/bin/satprep profile list
+.venv/bin/satprep profile stats "$first_id"
+.venv/bin/satprep profile stats "$second_id"
+```
+
+The command checks the complete staged set before publication. It refuses
+an existing registry or household credentials. If interrupted, keep access
+closed and repeat in another clean location from the retained copies.
+Verify both identities, counts, open drills, current reports and figures
+locally. Require fresh parent and learner logins and reset PINs changed
+since the snapshot. Keep the old host offline. Only resume one installation
+after verification. If verification fails, retain both copies and repeat
+with the previous verified set, reconciling newer activity before cutover.

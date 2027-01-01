@@ -1,0 +1,15 @@
+[Unit]
+Description=satprep household reports and recovery snapshots
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=__USER__
+WorkingDirectory=__DIR__
+Environment=SATPREP_FAMILY=1
+UMask=0077
+ExecStart=__DIR__/.venv/bin/python -B -m satprep.household run
+ProtectSystem=strict
+ReadWritePaths=__DIR__/data
+PrivateTmp=yes
+NoNewPrivileges=yes
