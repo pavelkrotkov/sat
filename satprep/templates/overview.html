@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% set household = true %}
+{% block title %}Household activity · satprep{% endblock %}
+{% block content %}
+<a href="/parent/{{ scope }}">Manage learners</a>
+<h1>Household activity</h1>
+<p>Monday {{ start }} at midnight through {{ now.strftime("%Y-%m-%d %H:%M %Z") }} (server local time).</p>
+<p>Answers include unfinished sessions and exclude imported history. Recorded time adds individual answer times only.
+Untimed answers, missing durations and times over {{ max_minutes }} minutes (possible idle time) are excluded from time.</p>
+{% for profile in entries %}
+<section class="card">
+  <h2>{{ identity(profile) }}</h2>
+  {% set data = profile.activity %}
+  {% if data %}
+  <p>Last practice · {{ data.last.strftime("%Y-%m-%d %H:%M %Z") if data.last else "Never" }}</p>
+  {% if not data.answers %}<p>No activity this week</p>{% endif %}
+  <p>Completed sessions · {{ data.completed }}<br>
+     Questions answered · {{ data.answers }}<br>
+     Recorded practice time ·
+     {% if data.timed %}{{ data.seconds }} seconds ({{ data.timed }} of {{ data.answers }} answers timed)
+     {% elif data.answers %}Insufficient timing evidence
+     {% else %}—{% endif %}<br>
+     Reviews due now · {{ data.reviews }}</p>
+  {% else %}
+  <p>Activity unavailable</p>
+  {% endif %}
+</section>
+{% else %}
+<p>No learners yet.</p>
+{% endfor %}
+{% endblock %}
