@@ -117,6 +117,14 @@ def start_drill(request: Request, conn=Conn):
     )
 
 
+def _require_visible(images, visuals):
+    if images or any(v["kind"] == "image" for v in visuals):
+        raise HTTPException(
+            409,
+            "This drill needs figures that are unavailable in household mode. No answer was recorded.",
+        )
+
+
 @practice.post("/begin")
 def begin(
     request: Request,
@@ -129,8 +137,11 @@ def begin(
     if household and mode not in ("targeted_drill", "error_clinic", "transfer_drill", "hard_mixed"):
         raise HTTPException(400, "Choose a practice mode.")
     sess = create_session(conn, mode=mode, count=count or None, focus_tag=focus_tag or None)
-    if household and not sess["questions"]:
-        raise HTTPException(409, "No questions available for this drill.")
+    if household:
+        if not sess["questions"]:
+            raise HTTPException(409, "No questions available for this drill.")
+        for item in sess["questions"]:
+            _require_visible(item["images"], item["visuals"])
     sid = sess["plan"]["session_id"]
     _commit(conn)
     return RedirectResponse(f"/question/{sid}/0", status_code=303)
@@ -152,6 +163,8 @@ def question(request: Request, sid: str, idx: int, conn=Conn):
     q = load_question(conn, state.ids[idx])
     if q is None:
         return RedirectResponse("/start", status_code=303)
+    if request and hasattr(request.state, "workspace"):
+        _require_visible(q.images, q.visuals)
     return templates.TemplateResponse(
         request,
         "question.html",
@@ -192,6 +205,11 @@ def answer(
     elapsed_ms: int = Form(0),
     conn=Conn,
 ):
+    if request and hasattr(request.state, "workspace"):
+        q = load_question(conn, question_id)
+        if q is None:
+            raise HTTPException(404)
+        _require_visible(q.images, q.visuals)
     submit_answer(conn, sid, question_id, letter, confidence, elapsed_ms)
     _commit(conn)
     state = session_progress(conn, sid)

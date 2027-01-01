@@ -211,14 +211,17 @@ def manage(
     _authorize(request, scope, parent=True)
     if pin or not profile_id:
         _validate(pin)
-    if profile_id:
-        learner = profiles.resolve_profile(profile_id)
-        learner.rename(nickname)
-    else:
-        learner = profiles.create_profile(nickname)
-    if pin:
-        with _store() as db:
-            _set_pin(db, learner.profile_id, pin)
+    with _store() as db:
+        db.execute("BEGIN IMMEDIATE")
+        change = (
+            profiles.resolve_profile(profile_id).stage_rename(nickname)
+            if profile_id
+            else profiles.stage_profile(nickname)
+        )
+        with change as learner:
+            if pin:
+                _set_pin(db, learner.profile_id, pin)
+            db.commit()
     return RedirectResponse(f"/parent/{scope}", 303)
 
 
@@ -241,6 +244,15 @@ def create_app(practice: APIRouter, templates):
     app.middleware("http")(_protect)
     app.include_router(router)
     app.include_router(practice, prefix="/practice/{scope}", dependencies=[Depends(_student)])
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def busy(request, exc):
+        if getattr(exc, "sqlite_errorcode", None) not in (
+            sqlite3.SQLITE_BUSY,
+            sqlite3.SQLITE_LOCKED,
+        ):
+            raise exc
+        return PlainTextResponse("Storage is busy. Please try again.", status_code=503)
 
     @app.exception_handler(profiles.ProfileError)
     async def unavailable(request, exc):

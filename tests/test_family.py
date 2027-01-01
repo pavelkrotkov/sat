@@ -1,7 +1,9 @@
 """Exercise the household ASGI app with independent browser cookies."""
 
 import asyncio
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from urllib.parse import urlencode
 
 import pytest
@@ -10,6 +12,7 @@ from conftest import add_question
 
 from satprep import config, family, profiles, server
 from satprep.db import db_context
+from satprep.training.sessions import create_session
 
 
 class Browser:
@@ -252,3 +255,63 @@ def test_picker_shows_current_login_and_distinguishes_duplicate_names(app, paren
         logout = picker.select_one('form[action^="/logout/"]')["action"]
         admin.visit(logout, 303, logout=1)
         admin.visit(base + "/", 403)
+
+
+@pytest.mark.parametrize("lock", ["BEGIN IMMEDIATE", "BEGIN"])
+def test_busy_store_rejects_enrollment_and_reset_before_profile_changes(parent, monkeypatch, lock):
+    admin, manage = parent
+    (learner,) = profiles.list_profiles()
+    connect = sqlite3.connect
+    with closing(connect(config.DATA_DIR / "family.db")) as locked:
+        locked.execute(lock)
+        locked.execute("SELECT * FROM accounts").fetchall()
+        monkeypatch.setattr(
+            sqlite3, "connect", lambda *args, **kw: connect(*args, **{**kw, "timeout": 0})
+        )
+        admin.visit(manage, 503, nickname="Unenrolled", pin="432109")
+        admin.visit(manage, 503, profile_id=learner.profile_id, nickname="Changed", pin="432109")
+    assert profiles.list_profiles() == [learner]
+    assert learner.nickname == "One"
+    admin.login(learner.profile_id, "765432")
+
+
+def test_pin_storage_failure_rolls_back_enrollment_and_existing_access(app, parent, monkeypatch):
+    admin, manage = parent
+    (learner,) = profiles.list_profiles()
+    student = Browser(app)
+    base = student.login(learner.profile_id, "765432")
+    save = family._set_pin
+
+    def fail_save(*args):
+        save(*args)
+        raise RuntimeError("write failed")
+
+    monkeypatch.setattr(family, "_set_pin", fail_save)
+    for profile_id in ("", learner.profile_id):
+        with pytest.raises(RuntimeError, match="write failed"):
+            admin.visit(manage, profile_id=profile_id, nickname="Changed", pin="432109")
+    assert profiles.list_profiles() == [learner]
+    assert learner.nickname == "One"
+    student.visit(base + "/")
+    student.login(learner.profile_id, "765432")
+
+
+@pytest.mark.parametrize(
+    "column,content",
+    [("images_json", '["figure.svg"]'), ("visuals_json", '[{"kind":"image","file":"figure.svg"}]')],
+)
+def test_household_does_not_score_unavailable_figures(app, parent, column, content):
+    (learner,) = profiles.list_profiles()
+    student = Browser(app)
+    base = student.login(learner.profile_id, "765432")
+    with db_context(learner.db_path) as db:
+        qid = add_question(db, pool="historical")
+        db.execute(f"UPDATE questions SET {column}=? WHERE id=?", (content, qid))
+    assert "figures" in student.visit(base + "/begin", 409, mode="error_clinic")
+    with db_context(learner.db_path) as db:
+        assert db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 0
+        sid = create_session(db, "error_clinic", count=1)["plan"]["session_id"]
+    student.visit(f"{base}/question/{sid}/0", 409)
+    student.visit(f"{base}/answer/{sid}/0", 409, question_id=qid, letter="B", confidence=3)
+    with db_context(learner.db_path) as db:
+        assert db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0] == 0

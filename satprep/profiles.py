@@ -1,6 +1,7 @@
 """Local registry under data/profiles. A nickname file marks each initialized workspace."""
 
 import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -31,10 +32,16 @@ class Workspace:
         return (self.root / "nickname").read_text(encoding="utf-8")
 
     def rename(self, nickname: str) -> None:
+        with self.stage_rename(nickname):
+            pass
+
+    @contextmanager
+    def stage_rename(self, nickname: str):
         name = _nickname(nickname)
         temporary = self.root / f".nickname-{uuid4().hex}"
         try:
             temporary.write_text(name, encoding="utf-8")
+            yield self
             temporary.replace(self.root / "nickname")
         finally:
             temporary.unlink(missing_ok=True)
@@ -47,7 +54,9 @@ def _nickname(value: str) -> str:
     return name
 
 
-def create_profile(nickname: str) -> Workspace:
+@contextmanager
+def stage_profile(nickname: str):
+    """Publish the initialized workspace only after enrollment succeeds."""
     name = _nickname(nickname)
     registry = config.DATA_DIR / "profiles"
     registry.mkdir(parents=True, exist_ok=True)
@@ -58,7 +67,14 @@ def create_profile(nickname: str) -> Workspace:
         with db_context(staging.db_path):
             pass
         staging.rename(name)
-        return Workspace(staging.root.rename(registry / uuid4().hex))
+        learner = Workspace(registry / uuid4().hex)
+        yield learner
+        staging.root.rename(learner.root)
+
+
+def create_profile(nickname: str) -> Workspace:
+    with stage_profile(nickname) as learner:
+        return learner
 
 
 def list_profiles() -> list[Workspace]:
