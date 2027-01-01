@@ -76,7 +76,11 @@ def test_untimed_intro_withholds_feedback_until_last_answer(app, parent):
         ["5", "6", "0"],
         *[["6", "6", "0"]] * 3,
     ]
-    browser.visit(results)
+    progress = BeautifulSoup(browser.visit(base + "/progress"), "html.parser")
+    assert "No completed sessions yet" not in progress.text
+    link = progress.select_one("a[href*='/results/']")
+    assert link["href"] == results
+    assert "limited evidence" in browser.visit(link["href"])
     report = browser.visit(base + "/reports/generate", 303, action="review")
     assert "untimed" in browser.visit(report)
     assert (
@@ -196,6 +200,10 @@ def test_intro_plan_uses_completed_profile_evidence_only(app, parent, letter, co
             assert len(set(practice_ids) & fresh) == 3
         for qid in practice_ids:
             submit_answer(conn, drill_id, qid, "A", 3, 37500)
+        transfer = analytics.transfer_performance(conn)
+        assert transfer["old_exact_questions"]["n"] == (0 if focus else 3)
+        assert transfer["fresh_other"]["n"] == (6 if focus else 3)
+        assert transfer["new_questions_sharing_weak_tags"]["n"] == 0
         summary = complete_session(conn, drill_id)
         assert summary["median_time_s"] == 37.5
         assert analytics.session_comparison(conn, drill_id, summary)["baseline"] is None

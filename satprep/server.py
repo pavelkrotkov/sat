@@ -383,6 +383,9 @@ def progress(request: Request, conn=Conn):
     """
     d = full_dashboard(conn)
     d["all_sessions"] = recent_session_scores(conn, limit=None)
+    d["introduction"] = conn.execute(
+        "SELECT id FROM sessions WHERE mode='introduction' AND status='completed'"
+    ).fetchone()
     return templates.TemplateResponse(
         request,
         "progress.html",
