@@ -48,7 +48,7 @@
 </div>
 
 {% if not fb.correct %}
-<form method="post" action="/feedback/{{ sid }}/{{ idx }}" class="stack">
+<form method="post" action="{{ prefix }}/feedback/{{ sid }}/{{ idx }}" class="stack">
   <label>What happened?
     <select name="reason" required>
       <option value="" selected disabled>Optional self-report</option>
@@ -58,5 +58,5 @@
   <button class="btn wide" type="submit">Save & continue</button>
 </form>
 {% endif %}
-<a class="btn wide" href="{{ next_url }}" id="advance">{{ 'See results' if is_last else ('Skip →' if not fb.correct else 'Next question →') }}</a>
+<a class="btn wide" href="{{ prefix }}{{ next_url }}" id="advance">{{ 'See results' if is_last else ('Skip →' if not fb.correct else 'Next question →') }}</a>
 {% endblock %}

@@ -9,7 +9,7 @@
   {% if streak %}<span class="streak">{{ streak }} in a row</span>{% endif %}
   <span class="timer" id="timer">0:00</span>
 </p>
-<form method="post" action="/answer/{{ sid }}/{{ idx }}" id="answer-form">
+<form method="post" action="{{ prefix }}/answer/{{ sid }}/{{ idx }}" id="answer-form">
   <input type="hidden" name="question_id" value="{{ q.id }}">
   <input type="hidden" name="elapsed_ms" id="elapsed_ms" value="0">
   {% include '_question_context.html' %}

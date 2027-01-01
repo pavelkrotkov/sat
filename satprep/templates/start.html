@@ -3,7 +3,7 @@
 {% block title %}Start Drill · satprep{% endblock %}
 {% block content %}
 <h1>Start Drill</h1>
-<form method="post" action="/begin">
+<form method="post" action="{{ prefix }}/begin">
   <label>Mode
     <select name="mode">
       <option value="targeted_drill">Targeted Drill — 12q / ~15min, weakness-weighted</option>

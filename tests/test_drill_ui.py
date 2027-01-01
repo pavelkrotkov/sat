@@ -71,21 +71,17 @@ def test_confidence_controls_are_submit_buttons():
     assert markup.count('type="submit"') == 3
 
 
-def test_the_question_form_still_works_without_javascript():
-    """Progressive enhancement, not a rewrite: the form posts to the same
-    handler with every field it needs already in the markup. The choices
-    now render through the shared question-context partial (issue #47), so
-    the radio that carries `letter` lives there."""
-    markup = (TEMPLATES / "question.html").read_text()
-    partial = (TEMPLATES / "_question_context.html").read_text()
+def test_the_question_form_still_works_without_javascript(live):
+    with db_context(live) as conn:
+        session = create_session(conn, "error_clinic", count=2, seed="no-js")
+        sid = session["plan"]["session_id"]
+        markup = server_mod.question(None, sid, 0, conn).body.decode()
 
     assert 'method="post"' in markup
-    assert 'action="/answer/{{ sid }}/{{ idx }}"' in markup
-    # elapsed_ms is a real field with a default, so a JS-less submit is valid
-    # rather than dropping the timing the sampler reads
+    assert f'action="/answer/{sid}/0"' in markup
     assert 'name="elapsed_ms"' in markup and 'value="0"' in markup
     assert 'name="question_id"' in markup
-    assert 'name="letter"' in partial
+    assert 'name="letter"' in markup
 
 
 def test_no_page_depends_on_javascript_to_navigate():

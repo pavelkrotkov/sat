@@ -1,0 +1,49 @@
+{% extends "base.html" %}
+{% set household = true %}
+{% macro pin_field(label="PIN", required=true) %}
+<label>{{ label }}
+  <input type="password" name="pin" inputmode="numeric" pattern="[0-9]{6,12}" autocomplete="off" {% if required %}required{% endif %}>
+</label>
+{% endmacro %}
+{% block content %}
+{% if parent %}
+<h1>Manage learners</h1>
+<p>Use 6–12 digits for a PIN. Resetting a PIN signs the learner out everywhere.</p>
+{% for profile in learners %}
+<form class="stack" method="post" action="/parent/{{ scope }}">
+  <input type="hidden" name="profile_id" value="{{ profile.profile_id }}">
+  <label>Nickname <input name="nickname" value="{{ profile.nickname }}" required></label>
+  {{ pin_field("New PIN (leave blank to keep current)", false) }}
+  <button class="btn">Save changes</button>
+</form>
+{% endfor %}
+<h2>Add a learner</h2>
+<form class="stack" method="post" action="/parent/{{ scope }}">
+  <label>Nickname <input name="nickname" required></label>
+  {{ pin_field() }}
+  <button class="btn">Add learner</button>
+</form>
+{% elif ready %}
+<h1>Who’s practicing?</h1>
+<form class="stack" method="post" action="/login">
+  <label>Profile
+    <select name="owner">
+      {% for profile in learners %}
+      <option value="{{ profile.profile_id }}">{{ profile.nickname }}</option>
+      {% endfor %}
+      <option value="parent">Parent · manage learners</option>
+    </select>
+  </label>
+  {{ pin_field() }}
+  <button class="btn">Sign in</button>
+</form>
+{% elif local %}
+<h1>Set up parent access</h1>
+<form class="stack" method="post" action="/setup">
+  {{ pin_field("Parent PIN (6–12 digits)") }}
+  <button class="btn">Set parent PIN</button>
+</form>
+{% else %}
+<p>Complete parent setup on the server using localhost.</p>
+{% endif %}
+{% endblock %}
