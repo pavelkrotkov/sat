@@ -115,15 +115,14 @@ def export_corpus(conn, out_path: Path | None = None, *, profile_id: str | None 
         if out_path
         else config.REPO_ROOT / "exports" / f"corpus-v{ARCHIVE_VERSION}.jsonl"
     )
-    out_path.parent.mkdir(parents=True, exist_ok=True)
-    if (
-        conn.execute("SELECT COUNT(*) FROM questions WHERE active=1").fetchone()[0] == 0
-        and out_path.exists()
-        and out_path.stat().st_size > 0
-    ):
+    empty = not conn.execute("SELECT 1 FROM questions WHERE active=1 LIMIT 1").fetchone()
+    if empty and profile_id:
+        raise RuntimeError("Cannot export an empty learner corpus.")
+    if empty and out_path.exists() and out_path.stat().st_size > 0:
         raise RuntimeError(
             f"Live corpus is empty; refusing to replace non-empty archive {out_path}."
         )
+    out_path.parent.mkdir(parents=True, exist_ok=True)
     with NamedTemporaryFile(dir=out_path.parent, delete=False) as fh:
         tmp = Path(fh.name)
     try:
@@ -151,10 +150,10 @@ def _archive_body(path: Path, profile_id: str | None) -> str:
     data = path.read_bytes()
     if profile_id is None:
         return data.decode()
-    body, _, trailer = data.removesuffix(b"\n").rpartition(b"\n")
+    body, separator, trailer = data.removesuffix(b"\n").rpartition(b"\n")
     if not body or json.loads(trailer) != {
         "profile_id": profile_id,
-        "sha256": hashlib.sha256(profile_id.encode() + body + b"\n").hexdigest(),
+        "sha256": hashlib.sha256(profile_id.encode() + body + separator).hexdigest(),
     }:
         raise ValueError("Empty, damaged or mismatched learner archive.")
     return body.decode()

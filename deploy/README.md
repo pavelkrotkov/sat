@@ -54,12 +54,14 @@ deploy/sync-to-server.sh "$id" "$source" --apply
 
 The server needs an installed `.venv`. Set `SATPREP_USER` or
 `SATPREP_REMOTE_DIR` to override the login or relative repo path (`dev/sat`).
-Each run checks the destination before transfer. Apply updates the selected
-learner's `imports/bluebook/` without deleting files, then runs ingest and
-analysis there. No database is transferred. Repeat the command after an
-interrupted transfer to finish copying before ingest.
+Each run checks the destination before transfer. Apply uses Python 3 on the
+source machine to name a fresh batch within the learner's `imports/bluebook/`.
+Only after a successful copy and source check does the server switch
+`current` to the new batch and run ingest and analysis. Repeat after an
+interruption. Incomplete and older batch directories stay local and consume
+space, including in backups. No database is transferred.
 
-For local maintenance the same marked source layout belongs inside
+For local maintenance without sync the same marked source layout belongs inside
 `data/profiles/<id>/imports/bluebook/`. On the server run:
 
 ```sh

@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -93,6 +94,9 @@ def test_invalid_targets_leave_workspaces_untouched(learners):
         with pytest.raises(ValueError):
             run("ingest", target)
     assert _files() == before
+    (source / "profile_id").unlink()
+    with pytest.raises(ValueError, match="owner"):
+        run("check", a.profile_id)
     with db_context(b.db_path) as conn:
         conn.execute("UPDATE profile_owner SET profile_id=?", (a.profile_id,))
     before = _files()
@@ -144,7 +148,10 @@ def test_transfer_preflight_before_any_copy(learners, tmp_path):
 
     def sync(*args, result=0):
         env = dict(
-            os.environ, SATPREP_HOST="test", PATH=f"{tmp_path}:/usr/bin:/bin", RESULT=str(result)
+            os.environ,
+            SATPREP_HOST="test",
+            PATH=f"{tmp_path}:{Path(sys.executable).parent}:/usr/bin:/bin",
+            RESULT=str(result),
         )
         return subprocess.run([script, *args], env=env, capture_output=True, text=True)
 
@@ -166,6 +173,7 @@ def test_transfer_preflight_before_any_copy(learners, tmp_path):
         log.index("check")
         < log.index("prepare")
         < log.index("rsync")
+        < log.index("publish")
         < log.index("ingest")
         < log.index("analyze")
     )
@@ -190,8 +198,65 @@ def test_transfer_can_resume_after_empty_directory_or_partial_copy(learners):
     root.mkdir()
     run("check", a.profile_id)
     assert not list(root.iterdir())
-    run("prepare", a.profile_id)
-    (root / "artifacts").mkdir()
+    first, second = "a" * 32, "b" * 32
+    run("prepare", a.profile_id, first)
+    partial = root / f"batch-{first}"
+    (partial / "outputs").mkdir()
+    (partial / "outputs/wrong_questions.json").write_text("[]")
+    with pytest.raises(FileNotFoundError):
+        run("ingest", a.profile_id)
+    with pytest.raises(ValueError):
+        run("publish", a.profile_id, first)
     run("check", a.profile_id)
-    run("prepare", a.profile_id)
+    run("prepare", a.profile_id, second)
     assert (root / "profile_id").read_text() == a.profile_id
+    assert not (root / "current").exists()
+
+
+def test_only_completed_transfer_supplies_snapshot_and_images(learners):
+    a, b = learners
+    root = a.root / "imports/bluebook"
+    other = _scrape(b, 1)
+    other_data = (other / "outputs/wrong_questions.json").read_text()
+    scrape_data = other_data.replace("Blue 0", "Red 0")
+    first, second = "a" * 32, "b" * 32
+    for token in (first, second):
+        run("prepare", a.profile_id, token)
+        batch = root / f"batch-{token}"
+        for folder in ("outputs", "artifacts/html", "artifacts/images"):
+            (batch / folder).mkdir(parents=True)
+        (batch / "outputs/wrong_questions.json").write_text(scrape_data)
+    old = root / f"batch-{first}"
+    (old / "artifacts/images/figure.png").write_text("old")
+    (old / "artifacts/html/example.html").write_text(
+        '<div class="question-panel"><div>Stale</div><div>Old?</div></div>'
+    )
+    run("publish", a.profile_id, first)
+    with pytest.raises(ValueError, match="image"):
+        run("publish", a.profile_id, second)
+    assert (root / "current").read_text() == first
+    (root / f"batch-{second}/artifacts/images/figure.png").write_text("new")
+    run("publish", a.profile_id, second)
+    run("ingest", a.profile_id)
+    record = json.loads(a.archive().read_text().splitlines()[0])
+    assert record["passage"] == "Red 0"
+    assert (a.root / "images" / record["images"][0]).read_text() == "new"
+    assert (other / "outputs/wrong_questions.json").read_text() == other_data
+
+
+def test_repeated_empty_export_never_creates_an_archive(learners):
+    a, _ = learners
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="empty"):
+            run("export", a.profile_id)
+        assert not list((a.root / "exports").iterdir())
+
+
+@pytest.mark.parametrize("sidecar", [".db-wal", ".db-shm"])
+def test_check_never_creates_missing_sidecar(learners, sidecar):
+    a, _ = learners
+    a.db_path.with_suffix(sidecar).touch()
+    before = _files()
+    with pytest.raises(ValueError, match="sidecars"):
+        run("check", a.profile_id)
+    assert _files() == before

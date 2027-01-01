@@ -21,7 +21,12 @@ for folder in outputs artifacts artifacts/html artifacts/images; do
 done
 
 remote() {
-    ssh "$USER@$HOST" "bash -lc 'cd -- \"$REMOTE\" && .venv/bin/python -B -m satprep.maintenance $1 $PROFILE'"
+    case "$1" in
+        check|ingest|analyze) [[ $# == 1 ]] || die "unexpected argument" ;;
+        prepare|publish) [[ ${2:-} =~ ^[a-f0-9]{32}$ ]] || die "invalid transfer ID" ;;
+        *) die "unknown remote action" ;;
+    esac
+    ssh "$USER@$HOST" "bash -lc 'cd -- \"$REMOTE\" && .venv/bin/python -B -m satprep.maintenance $1 $PROFILE ${2:-}'"
 }
 
 TARGET="$USER@$HOST:$REMOTE/data/profiles/$PROFILE/imports/bluebook/"
@@ -32,7 +37,9 @@ if [[ ${3:-} != --apply ]]; then
     exit 0
 fi
 
-remote prepare
-rsync -rcR outputs/wrong_questions.json artifacts/html/ artifacts/images/ "$TARGET"
+BATCH=$(python3 -c 'import uuid; print(uuid.uuid4().hex)')
+remote prepare "$BATCH"
+rsync -rcR outputs/wrong_questions.json artifacts/html/ artifacts/images/ "${TARGET}batch-$BATCH/"
+remote publish "$BATCH"
 remote ingest
 remote analyze

@@ -167,7 +167,11 @@ def maintenance_target(profile_id: str) -> Workspace:
             raise ProfileError(f"Expected private workspace directory: {folder.name}")
     uri = workspace.db_path.absolute().as_uri() + "?mode=ro"
     # Avoid creating SQLite sidecars for dry runs, but honor live WAL changes.
-    if not workspace.db_path.with_suffix(".db-wal").exists():
+    wal = workspace.db_path.with_suffix(".db-wal")
+    shm = workspace.db_path.with_suffix(".db-shm")
+    if wal.is_symlink() or shm.is_symlink() or wal.exists() != shm.exists():
+        raise ProfileError("Incomplete or linked SQLite sidecars.")
+    if not wal.exists():
         uri += "&immutable=1"
     with closing(sqlite3.connect(uri, uri=True)) as conn:
         if conn.execute("SELECT profile_id FROM profile_owner").fetchall() != [(profile_id,)]:

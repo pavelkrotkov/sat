@@ -3,6 +3,7 @@
 import argparse
 import hashlib
 import json
+import re
 import sqlite3
 from contextlib import ExitStack
 from pathlib import Path
@@ -18,8 +19,7 @@ from .provision import install_images
 from .training.weakness import compute_weakness
 
 
-def _inbox(workspace: Workspace) -> Path:
-    root = workspace.root / "imports" / "bluebook"
+def _validate_source(root: Path, profile_id: str) -> None:
     for path in (
         root,
         root / "outputs",
@@ -33,12 +33,53 @@ def _inbox(workspace: Workspace) -> Path:
         if path.is_symlink() or (path.exists() and not path.is_file()):
             raise ValueError("Expected private Bluebook files.")
     marker = root / "profile_id"
-    if root.exists() and any(root.iterdir()) and marker.read_text().strip() != workspace.profile_id:
-        raise ValueError("Bluebook source belongs to a different learner.")
-    return root
+    if not root.exists() or not any(root.iterdir()):
+        return
+    if not marker.is_file() or marker.read_text().strip() != profile_id:
+        raise ValueError("Missing or mismatched Bluebook source owner.")
+
+
+def _batch(root: Path, token: str) -> Path:
+    if not re.fullmatch("[a-f0-9]{32}", token):
+        raise ValueError("Invalid transfer ID.")
+    return root / f"batch-{token}"
+
+
+def _inbox(workspace: Workspace) -> Path:
+    root = workspace.root / "imports" / "bluebook"
+    _validate_source(root, workspace.profile_id)
+    current = root / "current"
+    if current.is_symlink():
+        raise ValueError("Linked Bluebook transfer marker.")
+    if not current.exists():
+        return root
+    active = _batch(root, current.read_text())
+    _validate_source(active, workspace.profile_id)
+    return active
+
+
+def _transfer(workspace: Workspace, action: str, token: str) -> None:
+    _inbox(workspace)
+    root = workspace.root / "imports" / "bluebook"
+    batch = _batch(root, token)
+    if action == "prepare":
+        root.mkdir(exist_ok=True)
+        if not any(root.iterdir()):
+            (root / "profile_id").write_text(workspace.profile_id)
+        batch.mkdir()
+        (batch / "profile_id").write_text(workspace.profile_id)
+        return
+    _validate_source(batch, workspace.profile_id)
+    _source(batch)
+    pointer = batch / ".publish"
+    with pointer.open("x") as stream:
+        stream.write(token)
+    pointer.replace(root / "current")
 
 
 def _figure(folder: Path, path: str, assets: dict) -> str:
+    if not isinstance(path, str):
+        raise ValueError("Invalid Bluebook image path.")
     source = folder / Path(path).name
     if source.is_symlink() or not source.is_file() or source.stat().st_nlink != 1:
         raise ValueError("Missing or linked Bluebook image.")
@@ -52,7 +93,11 @@ def _source(root: Path) -> tuple[list, dict]:
     records = json.loads((root / "outputs/wrong_questions.json").read_text())
     if isinstance(records, dict):
         records = list(records.values())
-    if not isinstance(records, list) or not records:
+    if (
+        not isinstance(records, list)
+        or not records
+        or not all(isinstance(r, dict) for r in records)
+    ):
         raise ValueError("Expected Bluebook records.")
     seen = set()
     assets = {}
@@ -60,7 +105,7 @@ def _source(root: Path) -> tuple[list, dict]:
         if record.get("subject_bucket") != config.SUBJECT:
             continue
         uid = record.get("uid")
-        if not uid or uid in seen:
+        if not isinstance(uid, str) or not uid or uid in seen:
             raise ValueError("Missing or duplicate Bluebook UID.")
         seen.add(uid)
         record["images"] = [
@@ -87,16 +132,14 @@ def _update(workspace: Workspace, archive: Path, action: str) -> None:
 
 def run(action: str, profile_id: str, filename: str | None = None) -> None:
     workspace = maintenance_target(profile_id)
-    archive = workspace.archive(filename)
     if action == "check":
+        workspace.archive()
         print(f"Target {workspace.nickname} ({profile_id}) → {_inbox(workspace)}")
         return
-    if action == "prepare":
-        root = _inbox(workspace)
-        root.mkdir(exist_ok=True)
-        if not any(root.iterdir()):
-            (root / "profile_id").write_text(profile_id)
+    if action in ("prepare", "publish"):
+        _transfer(workspace, action, filename or "")
         return
+    archive = workspace.archive(filename)
     if action in ("ingest", "repair"):
         _update(workspace, archive, action)
         return
@@ -113,9 +156,20 @@ def run(action: str, profile_id: str, filename: str | None = None) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="action", required=True)
-    for action in ("check", "prepare", "ingest", "repair", "analyze", "export", "restore"):
+    for action in (
+        "check",
+        "prepare",
+        "publish",
+        "ingest",
+        "repair",
+        "analyze",
+        "export",
+        "restore",
+    ):
         command = sub.add_parser(action)
         command.add_argument("profile_id")
+        if action in ("prepare", "publish"):
+            command.add_argument("filename", metavar="transfer_id")
         if action in ("export", "restore"):
             command.add_argument("filename", nargs="?")
     args = parser.parse_args()
