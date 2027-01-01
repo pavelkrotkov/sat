@@ -131,8 +131,7 @@ def transfer_performance(conn) -> dict:
                        ELSE '' END AS bench,
                   q.pool AS pool,
                   EXISTS (SELECT 1 FROM attempts prior
-                          WHERE prior.question_id=a.question_id AND prior.id<a.id
-                            AND prior.mode='introduction') AS introduced
+                          WHERE prior.question_id=a.question_id AND prior.id<a.id) AS repeated
            FROM attempts a
            JOIN sessions s ON s.id=a.session_id
            JOIN questions q ON q.id=a.question_id
@@ -148,7 +147,7 @@ def transfer_performance(conn) -> dict:
         if r["bench"] == "benchmark_session":
             buckets["protected_benchmark"][0] += r["c"]
             buckets["protected_benchmark"][1] += 1
-        elif r["pool"] == "historical" or r["introduced"]:
+        elif r["pool"] == "historical" or r["repeated"]:
             buckets["old_exact"][0] += r["c"]
             buckets["old_exact"][1] += 1
         elif any(t in weak_tag_names for t in tag_map.get(r["question_id"], []) or []):
