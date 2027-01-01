@@ -21,7 +21,9 @@ from .config import REASONING_TAGS
 from .corpus.questions import load as load_question
 from .corpus.tags import all_tags_with_origin, set_manual, suppress
 from .db import db_context
-from .training.progress import session_progress
+from .training import onboarding
+from .training.introduction import PER_DOMAIN, plan_introduction
+from .training.progress import open_introduction, session_progress
 from .training.sessions import (
     answer_feedback,
     complete_session,
@@ -84,14 +86,37 @@ Conn = Depends(get_conn)
 
 @practice.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, conn=Conn):
-    d = full_dashboard(conn)
+    workspace = _context(request)["learner"]
+    if workspace and onboarding.can_start(conn, workspace):
+        preview = plan_introduction(conn, workspace.root / "images")
+        return templates.TemplateResponse(
+            request, "introduction.html", {"preview": preview, "required": PER_DOMAIN}
+        )
+    sid = open_introduction(conn) if workspace else None
     return templates.TemplateResponse(
-        request,
-        "dashboard.html",
-        {
-            "d": d,
-        },
+        request, "dashboard.html", {"d": full_dashboard(conn), "intro_sid": sid}
     )
+
+
+@practice.post("/introduction")
+def introduction(
+    request: Request,
+    action: str = Form(...),
+    grade: str = Form(""),
+    goals: str = Form(""),
+    conn=Conn,
+):
+    workspace = _context(request)["learner"]
+    if not workspace:
+        raise HTTPException(404)
+    if action not in ("start", "skip"):
+        raise HTTPException(400)
+    try:
+        sid = onboarding.start(conn, workspace, grade=grade, goals=goals, skip=action == "skip")
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    _commit(conn)
+    return RedirectResponse(f"/results/{sid}" if sid else "/start", status_code=303)
 
 
 @practice.get("/start", response_class=HTMLResponse)
@@ -155,6 +180,8 @@ def question(request: Request, sid: str, idx: int, conn=Conn):
     state = session_progress(conn, sid)
     if not state:
         return RedirectResponse("/start", status_code=303)
+    if state.mode == "introduction" and idx != state.next_index:
+        return RedirectResponse(_next_url(sid, state), status_code=303)
     if not 0 <= idx < len(state.ids):
         return RedirectResponse(_next_url(sid, state), status_code=303)
     q = load_question(conn, state.ids[idx])
@@ -167,6 +194,7 @@ def question(request: Request, sid: str, idx: int, conn=Conn):
         "question.html",
         {
             "q": q,
+            "untimed": state.mode == "introduction",
             "sid": sid,
             "idx": idx,
             "total": len(state.ids),
@@ -203,6 +231,11 @@ def answer(
     conn=Conn,
 ):
     if request and hasattr(request.state, "workspace"):
+        state = session_progress(conn, sid)
+        if not state or not 0 <= idx < len(state.ids) or state.ids[idx] != question_id:
+            raise HTTPException(404)
+        if state.mode == "introduction" and state.next_index is not None and idx > state.next_index:
+            raise HTTPException(409, "Answer the current introduction question first.")
         q = load_question(conn, question_id)
         if q is None:
             raise HTTPException(404)
@@ -353,6 +386,7 @@ def history(request: Request, conn=Conn):
                   COUNT(a.id) AS answered,
                   COALESCE(SUM(a.correct),0) AS correct
            FROM sessions s LEFT JOIN attempts a ON a.session_id=s.id AND a.mode!='historical'
+           WHERE s.mode!='introduction' OR s.status='completed'
            GROUP BY s.id ORDER BY s.created_at DESC LIMIT 50"""
     ).fetchall()
     attempts = conn.execute(
