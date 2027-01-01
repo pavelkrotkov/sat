@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import config, family
+from . import config, family, mock_exam
 from . import reports as reports_mod
 from .analytics import (
     corpus_summary,
@@ -152,6 +152,7 @@ def start_drill(request: Request, conn=Conn):
             "reasoning_tags": sorted(REASONING_TAGS),
             "pool_counts": counts,
             "focus": focus,
+            "mocks": mock_exam.overview(conn) if _context(request)["learner"] else [],
         },
     )
 
@@ -626,7 +627,10 @@ def reports_serve(request: Request, name: str, conn=Conn):
 
 def create_app(*, household: bool):
     if household:
-        app = family.create_app(practice, templates)
+        household_practice = APIRouter()
+        household_practice.include_router(practice)
+        household_practice.include_router(mock_exam.router)
+        app = family.create_app(household_practice, templates)
         app.dependency_overrides[get_conn] = family.learner_conn
     else:
         if config.legacy_disabled():
