@@ -177,3 +177,16 @@ def test_question_is_distinct_from_parsed_question():
     assert "student_letter" in parsed and "student_letter" not in stored
     assert {"id", "fingerprint", "pool"} & parsed == set()
     assert {"id", "fingerprint", "pool"} <= stored
+
+
+def test_visual_prompts_with_flattened_text_are_excluded_until_restored(db):
+    conn, _ = db
+    missing = add_question(conn, passage="A 1 B 2", stem="Which data from the table support it?")
+    graph = add_question(conn, passage="Other", stem="According to the graph, which changed?")
+    ordinary = add_question(conn, passage="At the table.", stem="What does the table symbolize?")
+    assert {q.id for q in iter_active(conn, displayable_only=True)} == {ordinary}
+    assert len(list(iter_active(conn))) == 3
+    visual = [{"kind": "table", "html": "<table><tr><td>A</td></tr></table>"}]
+    conn.execute("UPDATE questions SET visuals_json=? WHERE id=?", (json.dumps(visual), missing))
+    conn.execute("UPDATE questions SET images_json=? WHERE id=?", (json.dumps(["g.svg"]), graph))
+    assert len(list(iter_active(conn, displayable_only=True))) == 3

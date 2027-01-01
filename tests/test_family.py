@@ -878,3 +878,18 @@ def test_parent_suggestion_checks_available_questions(app, parent):
     with db_context(profile.db_path) as db:
         db.execute("UPDATE questions SET active=0")
     assert "Add easy or medium questions" in browser.visit(path)
+
+
+def test_legacy_svg_is_repaired_on_delivery_only(students):
+    from xml.etree import ElementTree
+
+    (learner, browser, base), _ = students
+    namespace = 'xmlns="http://www.w3.org/2000/svg"'
+    raw = f'<svg {namespace} width="80" {namespace}><text>1&ndash;2&deg; &amp; 3</text></svg>'
+    path = learner.root / "images/graph.svg"
+    path.write_text(raw)
+    svg = browser.visit(base + "/figures/graph.svg")
+    assert ElementTree.fromstring(svg)[0].text == "1–2° & 3"
+    assert browser.headers["content-type"] == "image/svg+xml"
+    assert "sandbox" in browser.headers["content-security-policy"]
+    assert path.read_text() == raw

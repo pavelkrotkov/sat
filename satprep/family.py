@@ -6,11 +6,12 @@ import secrets
 import sqlite3
 from collections import Counter
 from contextlib import ExitStack, closing, contextmanager
+from html.entities import name2codepoint
 from pathlib import Path
 from time import time
 
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse, Response
 
 from . import activity, config, profiles, reports
 from .db import db_context
@@ -248,13 +249,30 @@ def private_figure(request: Request, name: str):
     path = figure_path(request.state.workspace, name)
     if path is None:
         raise HTTPException(404)
-    return FileResponse(
-        path,
-        headers={
-            "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
-            "X-Content-Type-Options": "nosniff",
-        },
-    )
+    headers = {
+        "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if path.suffix.lower() == ".svg":
+        return Response(_svg_bytes(path), media_type="image/svg+xml", headers=headers)
+    return FileResponse(path, headers=headers)
+
+
+def _svg_bytes(path: Path) -> bytes:
+    """Legacy HTML exports may repeat the SVG namespace and use HTML-only entities."""
+    raw = path.read_bytes()
+    namespace = b' xmlns="http://www.w3.org/2000/svg"'
+    start, sep, rest = raw.partition(b">")
+    if start.startswith(b"<svg ") and start.count(namespace) == 2:
+        raw = start.replace(namespace, b"", 1) + sep + rest
+
+    def numeric(match):
+        name = match[1].decode("ascii")
+        if name in {"amp", "lt", "gt", "quot", "apos"} or name not in name2codepoint:
+            return match[0]
+        return f"&#{name2codepoint[name]};".encode("ascii")
+
+    return re.sub(rb"&([A-Za-z][A-Za-z0-9]+);", numeric, raw)
 
 
 @router.get("/parent/{scope}")

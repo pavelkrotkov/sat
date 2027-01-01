@@ -18,7 +18,14 @@ shapes are already reconciled.
 """
 
 import json
+import re
 from dataclasses import dataclass, field
+
+_VISUAL_PROMPT = re.compile(
+    r"\b(?:according to|(?:data|information) (?:from|in)|the text and) the "
+    r"(?:table|graph|chart|scatterplot|diagram|figure)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -77,7 +84,9 @@ class Question:
     def is_displayable(self) -> bool:
         """Bluebook omits options on correctly-answered reviews, so some
         historical questions are statistics-only and can never be shown."""
-        return bool(self.choices)
+        return bool(self.choices) and bool(
+            self.images or self.visuals or not _VISUAL_PROMPT.search(self.stem)
+        )
 
     def choice(self, letter: str) -> Choice | None:
         letter = (letter or "").strip().upper()[:1]
@@ -177,4 +186,6 @@ def iter_active(conn, pools: tuple[str, ...] | None = None, displayable_only: bo
         clauses.append("choices_json != '[]'")
     sql = f"SELECT * FROM questions WHERE {' AND '.join(clauses)}"
     for row in conn.execute(sql, params):
-        yield Question.from_row(row)
+        question = Question.from_row(row)
+        if not displayable_only or question.is_displayable:
+            yield question
