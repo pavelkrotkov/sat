@@ -13,6 +13,23 @@
 (function () {
   "use strict";
 
+  var mockClock = document.getElementById("mock-clock");
+  if (mockClock) startCountdown(mockClock);
+
+  function startCountdown(clock) {
+    var deadline = Date.now() + Number(clock.dataset.seconds) * 1000;
+    function tick() {
+      var seconds = Math.ceil((deadline - Date.now()) / 1000);
+      if (seconds <= 0) {
+        window.location.replace(clock.dataset.results);
+        return;
+      }
+      clock.textContent = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+    }
+    window.addEventListener("pageshow", tick);
+    setInterval(tick, 1000);
+  }
+
   var form = document.getElementById("answer-form");
   if (form) enhanceQuestion(form);
 

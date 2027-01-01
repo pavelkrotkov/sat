@@ -1,16 +1,18 @@
 """Household Reading and Writing module. Drafts never enter the drill feedback API."""
 
 import json
+import math
 import random
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from . import clock, family
 from .config import OFFICIAL_DOMAINS
-from .corpus.questions import load, load_many
+from .corpus.questions import load_many
 from .ids import opaque_id
 from .training.inventory import has_mocks, ready_questions
 
@@ -20,15 +22,19 @@ router = APIRouter(prefix="/mock")
 Conn = Depends(family.learner_conn)
 
 
+def _now():
+    return clock.now_local().astimezone(UTC)
+
+
 def overview(conn):
     if not has_mocks(conn):
         return []
-    overdue = conn.execute(
-        "SELECT id FROM mock_exams WHERE score IS NULL AND deadline<=?", (clock.utc_now(),)
-    ).fetchone()
-    if overdue:
-        _exam(conn, overdue[0])
-        conn.commit()
+    overdue = conn.execute("SELECT id, deadline FROM mock_exams WHERE score IS NULL").fetchone()
+    if overdue and datetime.fromisoformat(overdue["deadline"]) <= _now():
+        own_transaction = not conn.in_transaction
+        _exam(conn, overdue["id"])
+        if own_transaction:
+            conn.commit()
     return conn.execute(
         "SELECT id, position, score, deadline, json_array_length(items) AS total FROM mock_exams ORDER BY rowid DESC"
     ).fetchall()
@@ -59,6 +65,24 @@ def _eligible(conn, workspace):
             yield q.id
 
 
+def _snapshot(q):
+    return {
+        "qid": q.id,
+        "letter": "",
+        "flag": False,
+        "revision": 0,
+        "key": q.correct_letter,
+        "rationale": q.rationale,
+        "question": {
+            "passage": q.passage,
+            "stem": q.stem,
+            "images": q.images,
+            "visuals": q.visuals,
+            "choices": [{"letter": c.letter, "text": c.text} for c in q.choices],
+        },
+    }
+
+
 def _redirect(sid, idx):
     return RedirectResponse(f"/mock/{sid}/{idx}", 303)
 
@@ -81,8 +105,10 @@ def begin(request: Request, conn=Conn):
             f"Only {len(ids)} eligible questions. Add fresh practice questions to reach {SIZE}.",
         )
     sid = opaque_id()
-    items = [{"qid": qid, "letter": "", "flag": False} for qid in random.sample(ids, SIZE)]
-    deadline = datetime.fromisoformat(clock.utc_now()) + DURATION
+    selected = random.sample(ids, SIZE)
+    questions = load_many(conn, selected)
+    items = [_snapshot(questions[qid]) for qid in selected]
+    deadline = _now() + DURATION
     conn.execute(
         "INSERT INTO mock_exams(id, deadline, position, items) VALUES(?,?,0,?)",
         (sid, deadline.isoformat(), json.dumps(items)),
@@ -93,27 +119,30 @@ def begin(request: Request, conn=Conn):
 
 def _exam(conn, sid, *, submit=False):
     # Serialize finalization and draft edits, sampling the clock after acquiring the lock.
-    conn.execute("BEGIN IMMEDIATE")
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
     if not has_mocks(conn):
         raise HTTPException(404)
     row = conn.execute("SELECT * FROM mock_exams WHERE id=?", (sid,)).fetchone()
     if row is None:
         raise HTTPException(404)
     items = json.loads(row["items"])
-    remaining = datetime.fromisoformat(row["deadline"]) - datetime.fromisoformat(clock.utc_now())
-    seconds = int(remaining.total_seconds())
+    remaining = datetime.fromisoformat(row["deadline"]) - _now()
     score, expired = row["score"], row["expired"]
-    if score is None and (submit or seconds <= 0):
-        questions = load_many(conn, [i["qid"] for i in items])
-        for i in items:
-            i["key"] = questions[i["qid"]].correct_letter
+    if score is None and (submit or remaining <= timedelta(0)):
         score = sum(i["key"] == i["letter"] for i in items)
-        expired = seconds <= 0
+        expired = remaining <= timedelta(0)
         conn.execute(
-            "UPDATE mock_exams SET score=?, expired=?, items=? WHERE id=?",
-            (score, expired, json.dumps(items), sid),
+            "UPDATE mock_exams SET score=?, expired=? WHERE id=?",
+            (score, expired, sid),
         )
-    return {"sid": sid, "items": items, "seconds": seconds, "score": score, "expired": expired}
+    return {
+        "sid": sid,
+        "items": items,
+        "seconds": math.ceil(remaining.total_seconds()),
+        "score": score,
+        "expired": expired,
+    }
 
 
 @router.post("/{sid}/submit")
@@ -125,22 +154,30 @@ def submit(sid: str, confirm: bool = Form(...), conn=Conn):
     return _redirect(sid, SIZE)
 
 
+def _draft(revision: int = Form(...), letter: str = Form(""), flag: bool = Form(False)):
+    if letter not in ("", "A", "B", "C", "D"):
+        raise HTTPException(400)
+    return {"letter": letter, "flag": flag, "revision": revision}
+
+
 @router.post("/{sid}/{idx}")
 def save(
-    sid: str,
-    idx: int,
-    target: int = Form(...),
-    letter: str = Form(""),
-    flag: bool = Form(False),
-    conn=Conn,
+    sid: str, idx: int, draft: Annotated[dict, Depends(_draft)], target: int = Form(...), conn=Conn
 ):
-    if not 0 <= idx < SIZE or not 0 <= target <= SIZE or letter not in ("", "A", "B", "C", "D"):
+    if not 0 <= idx < SIZE or not 0 <= target <= SIZE:
         raise HTTPException(400)
     exam = _exam(conn, sid)
     if exam["score"] is not None:
         conn.commit()
         return _redirect(sid, SIZE)
-    exam["items"][idx].update(letter=letter, flag=flag)
+    item = exam["items"][idx]
+    if item["revision"] != draft["revision"]:
+        raise HTTPException(
+            409,
+            "This answer changed in another tab. Return to the exam and refresh before editing.",
+        )
+    draft["revision"] += 1
+    item.update(draft)
     conn.execute(
         "UPDATE mock_exams SET items=?, position=? WHERE id=?",
         (json.dumps(exam["items"]), target, sid),
@@ -157,23 +194,19 @@ def page(request: Request, sid: str, idx: int, conn=Conn):
     conn.commit()
     items = exam["items"]
     done = exam["score"] is not None
+    if not done:
+        for entry in items:
+            del entry["key"], entry["rationale"]
     context = {**exam, "idx": idx, "done": done, "answered": sum(bool(i["letter"]) for i in items)}
     if idx < SIZE:
         item = items[idx]
-        q = load(conn, item["qid"])
-        if q is None:
-            raise HTTPException(409, "Question unavailable.")
         context["ctx"] = {
-            "passage": q.passage,
-            "stem": q.stem,
-            "images": q.images,
-            "visuals": q.visuals,
-            "choices": [{"letter": c.letter, "text": c.text} for c in q.choices],
+            **item["question"],
             "selectable": not done,
             "optional": True,
             "chosen_letter": item["letter"],
             "key_letter": item.get("key", ""),
         }
         if done:
-            context["rationale"] = q.rationale
+            context["rationale"] = item["rationale"]
     return request.app.state.templates.TemplateResponse(request, "mock_exam.html", context)

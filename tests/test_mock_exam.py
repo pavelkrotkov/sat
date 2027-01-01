@@ -1,10 +1,13 @@
+from datetime import datetime
+
 import pytest
 from bs4 import BeautifulSoup
 from conftest import add_question
 from test_family import Browser
 
-from satprep import clock, profiles, server
+from satprep import clock, mock_exam, profiles, server
 from satprep.db import db_context
+from satprep.training.inventory import graded_mock_ids, reserved_mock_ids
 
 pytest_plugins = ["test_family"]
 
@@ -36,11 +39,11 @@ def test_mock_skip_flag_change_submit_and_review(exam):
     html = browser.visit(url)
     assert base + "/figures/chart.png" in html
     assert "required" not in html
-    assert browser.visit(url, 303, target=1, flag=True) == module + "/1"
-    browser.visit(module + "/1", 303, target=0, letter="A")
+    assert browser.visit(url, 303, revision=0, target=1, flag=True) == module + "/1"
+    browser.visit(module + "/1", 303, revision=0, target=0, letter="A")
     assert "Flagged" in browser.visit(url)
-    browser.visit(module + "/1", 400, target=1, letter="CX")
-    browser.visit(module + "/1", 303, target=1, letter="C", flag=True)
+    browser.visit(module + "/1", 400, revision=0, target=1, letter="CX")
+    browser.visit(module + "/1", 303, revision=1, target=1, letter="C", flag=True)
     browser.app = server.create_app(household=True)
     resume = browser.visit(base + "/mock/begin", 303, start="yes")
     assert resume == module + "/1"
@@ -55,7 +58,7 @@ def test_mock_skip_flag_change_submit_and_review(exam):
         assert not conn.execute("SELECT * FROM attempts").fetchall()
     for mode in ("targeted_drill", "foundation"):
         browser.visit(base + "/begin", 409, mode=mode)
-    check = browser.visit(resume, 303, target=27, letter="C")
+    check = browser.visit(resume, 303, revision=2, target=27, letter="C")
     assert "26 unanswered" in browser.visit(check)
     browser.visit(module + "/submit", 400, confirm=False)
     result = browser.visit(module + "/submit", 303, confirm=True)
@@ -64,7 +67,7 @@ def test_mock_skip_flag_change_submit_and_review(exam):
     review = browser.visit(resume)
     assert "Hidden reasoning" in review and "Correct answer <b>C" in review
     assert base + "/figures/chart.png" in review
-    browser.visit(url, 303, target=1, letter="C")
+    browser.visit(url, 303, revision=0, target=1, letter="C")
     browser.visit(module + "/submit", 303, confirm=True)
     assert "1 of 27 correct" in browser.visit(result)
     assert result in browser.visit(base + "/start")
@@ -76,17 +79,17 @@ def test_mock_skip_flag_change_submit_and_review(exam):
 def test_server_deadline_is_inclusive(exam, monkeypatch, arrival):
     browser, base, _ = exam
     now = "2026-01-01T23:50:00+00:00"
-    monkeypatch.setattr(clock, "utc_now", lambda: now)
+    monkeypatch.setattr(clock, "now_local", lambda: datetime.fromisoformat(now))
     url = browser.visit(base + "/mock/begin", 303, start="yes")
     assert "32:00" in browser.visit(url)
-    now = "2026-01-02T00:21:59+00:00"
+    now = "2026-01-02T00:21:59.999999+00:00"
     assert "0:01" in browser.visit(url)
-    browser.visit(url, 303, target=0, letter="C")
+    browser.visit(url, 303, revision=0, target=0, letter="C")
     now = "2026-01-02T00:22:00+00:00"
     if arrival == "start":
         assert "Review mock exam" in browser.visit(base + "/start")
     if arrival == "save":
-        browser.visit(url, 303, target=1, letter="B")
+        browser.visit(url, 303, revision=0, target=1, letter="B")
     html = browser.visit(url)
     assert "Time expired" in html and "1 of 27 correct" in html
     assert "Hidden reasoning" in html
@@ -116,6 +119,54 @@ def test_mock_requires_own_scope_and_own_exam(exam, parent):
     peer.visit(url, 403)
     guessed = url.replace(base, peer_base)
     peer.visit(guessed, 404)
-    peer.visit(guessed, 404, target=0, letter="C")
+    peer.visit(guessed, 404, revision=0, target=0, letter="C")
     peer.visit(guessed.rsplit("/", 1)[0] + "/submit", 404, confirm=True)
     assert "0 of 27 answered" in browser.visit(url)
+
+
+def test_source_bank_edits_do_not_change_exam_or_review(exam):
+    browser, base, learner = exam
+    url = browser.visit(base + "/mock/begin", 303, start="yes")
+    original = browser.visit(url)
+    with db_context(learner.db_path) as conn:
+        conn.execute("""UPDATE questions SET passage='changed', stem='edited', choices_json='[]',
+                     images_json='[]', correct_letter='B', rationale='replaced', active=0""")
+    page = browser.visit(url)
+    assert "Practice " in page and "edited" not in page
+    assert "Hidden reasoning" not in original and "Hidden reasoning" not in page
+    assert base + "/figures/chart.png" in page
+    browser.visit(url, 303, revision=0, target=27, letter="C")
+    result = browser.visit(url.rsplit("/", 1)[0] + "/submit", 303, confirm=True)
+    assert "1 of 27 correct" in browser.visit(result)
+    review = browser.visit(url)
+    assert "Hidden reasoning" in review and "Correct answer <b>C" in review
+    assert base + "/figures/chart.png" in review and "Practice " in review
+
+
+def test_stale_tab_cannot_clear_a_saved_answer_or_flag(exam):
+    browser, base, _ = exam
+    url = browser.visit(base + "/mock/begin", 303, start="yes")
+    browser.visit(url, 303, revision=0, target=0, letter="B", flag=True)
+    browser.visit(url, 409, revision=0, target=1, letter="")
+    page = BeautifulSoup(browser.visit(url), "html.parser")
+    assert page.select_one('[name="letter"][checked]')["value"] == "B"
+    assert page.select_one('[name="flag"][checked]')
+    assert page.select_one('[name="revision"]')["value"] == "1"
+
+
+def test_overdue_questions_stay_reserved_until_grading_and_respect_outer_transaction(
+    exam, monkeypatch
+):
+    browser, base, learner = exam
+    now = "2026-01-01T00:00:00+00:00"
+    monkeypatch.setattr(clock, "now_local", lambda: datetime.fromisoformat(now))
+    browser.visit(base + "/mock/begin", 303, start="yes")
+    now = "2026-01-01T00:32:00+00:00"
+    with db_context(learner.db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        reserved = reserved_mock_ids(conn)
+        assert len(reserved) == 27 and not graded_mock_ids(conn)
+        assert mock_exam.overview(conn)[0]["score"] == 0
+        assert graded_mock_ids(conn) == reserved and not reserved_mock_ids(conn)
+        conn.rollback()
+        assert reserved_mock_ids(conn) == reserved

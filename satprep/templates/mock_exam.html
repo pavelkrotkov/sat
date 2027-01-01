@@ -8,10 +8,9 @@
 <h2>{{ 'Time expired' if expired else 'Submitted' }} · {{ score }} of {{ total }} correct</h2>
 <p>{{ total - answered }} unanswered. Each blank counts as a miss.</p>
 {% else %}
-<p class="drill-meta"><strong>Time left <span id="mock-clock" data-seconds="{{ seconds }}">{{ '%d:%02d'|format(seconds // 60, seconds % 60) }}</span></strong>
+<p class="drill-meta"><strong>Time left <span id="mock-clock" data-seconds="{{ seconds }}" data-results="{{ base }}/{{ total }}">{{ '%d:%02d'|format(seconds // 60, seconds % 60) }}</span></strong>
 <span>{{ answered }} of {{ total }} answered</span></p>
 <noscript>The timer updates when you change pages. The deadline still applies.</noscript>
-<script src="/static/mock.js" defer></script>
 {% endif %}
 {% if idx < total %}
 <h2>Question {{ idx + 1 }} of {{ total }}{% if items[idx].flag %} · Flagged{% endif %}</h2>
@@ -23,6 +22,7 @@
 <a class="btn" href="{{ base }}/{{ idx + 1 }}">{{ 'Next question' if idx + 1 < total else 'Results' }}</a>
 {% else %}
 <form id="mock-answer" method="post" action="{{ base }}/{{ idx }}">
+<input type="hidden" name="revision" value="{{ items[idx].revision }}">
 <label><input type="checkbox" name="flag" value="true" {% if items[idx].flag %}checked{% endif %}> Flag for review</label>
 {% include '_question_context.html' %}
 <label><input type="radio" name="letter" value=""> Leave blank</label>
@@ -30,7 +30,7 @@
 <button class="btn" name="target" value="{{ idx + 1 }}">{{ 'Next' if idx + 1 < total else 'Check answers' }}</button>
 {% if idx %}<button class="btn ghost" name="target" value="{{ idx - 1 }}">Previous</button>{% endif %}
 {% if idx + 1 < total %}<button class="btn ghost" name="target" value="{{ total }}">Check answers</button>{% endif %}
-<button class="btn ghost" name="target" value="{{ idx }}" id="mock-save">Save here</button>
+<button class="btn ghost" name="target" value="{{ idx }}">Save here</button>
 </form>
 {% endif %}
 {% elif not done %}
