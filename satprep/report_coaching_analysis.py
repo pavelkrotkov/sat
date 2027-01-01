@@ -5,6 +5,7 @@ card-level coaching detail and is only a fallback when an attempt has no tags.
 """
 
 import json
+import os
 import re
 
 from .explanations import explain_error
@@ -58,6 +59,7 @@ def analyze_wrong(conn, row: dict) -> dict:
         rationale=value(item, "rationale"),
         question_fingerprint=value(item, "fingerprint"),
         conn=conn,
+        allow_llm=os.environ.get("SAT_REPORT_LLM") == "1",
     )
     tags = [str(tag) for tag in _json_array(item.get("error_tags"))] or list(
         explanation.error_taxonomy

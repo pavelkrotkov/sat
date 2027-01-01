@@ -2,12 +2,55 @@ import json
 import threading
 from types import SimpleNamespace
 
+import pytest
 from conftest import add_question
 
+from satprep import explanations
 from satprep import report_coaching_analysis as coaching_analysis
 from satprep import report_coaching_stats as coaching_stats
 from satprep import reports as reports_mod
 from satprep import server as server_mod
+
+
+@pytest.mark.parametrize(
+    ("report_llm", "api_key", "expected_calls"),
+    [(None, "test-key", 0), ("0", "test-key", 0), ("1", "test-key", 1), ("1", "", 0)],
+)
+def test_report_llm_requires_opt_in_and_credentials(
+    monkeypatch, report_llm, api_key, expected_calls
+):
+    monkeypatch.delenv("SAT_REPORT_LLM", raising=False)
+    if report_llm is not None:
+        monkeypatch.setenv("SAT_REPORT_LLM", report_llm)
+    monkeypatch.setenv("SAT_EXPLAIN_API_KEY", api_key)
+    monkeypatch.setenv("SAT_EXPLAIN_MODEL", "auto:generic-free")
+    calls = []
+
+    def call_llm(*args, **kwargs):
+        calls.append(args)
+        return json.dumps({"exact_failure": "Model-generated defect", "confidence": "high"})
+
+    monkeypatch.setattr(explanations, "_call_llm", call_llm)
+    result = coaching_analysis.analyze_wrong(
+        None,
+        {
+            "question_id": 1,
+            "passage": "Rainfall and grain yield were recorded across twenty seasons.",
+            "stem": "Which choice describes the relationship?",
+            "chosen_letter": "A",
+            "correct_letter": "B",
+            "choices_json": json.dumps(
+                [
+                    {"letter": "A", "text": "Rainfall always causes higher yield."},
+                    {"letter": "B", "text": "Rainfall is correlated with yield."},
+                ]
+            ),
+        },
+    )
+
+    assert len(calls) == expected_calls
+    assert bool(result["fatal_defect"])
+    assert (result["fatal_defect"] == "Model-generated defect") == bool(expected_calls)
 
 
 def _attempt(conn, qid, *, correct, time_ms, tags=(), reason="", confidence=2):

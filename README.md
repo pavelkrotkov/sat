@@ -48,6 +48,11 @@ backup templates are in [`deploy/`](deploy/README.md).
 CLI commands include `ingest`, `analyze`, `drill`, `benchmark`, `stats`,
 `serve`, `fetch-qbank`, `explain`, `review`, and `remediate`.
 
+Wrong-answer reports use local rules by default, even when an LLM API key is
+configured. Set `SAT_REPORT_LLM=1` in the server or report CLI environment to
+enable LLM explanations in reports using the existing explanation credentials
+and model settings.
+
 ## Supplying your own permitted data
 
 The application supports local inputs without requiring them to be checked into
