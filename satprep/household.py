@@ -46,16 +46,21 @@ def _execute(owner: str, job: str, jobs: dict, owners: set[str], replica: Path |
         jobs[job]["generation"] = generation
 
 
-def _needs_retry(job: str, jobs: dict) -> bool:
+def _needs_retry(owner: str, job: str, jobs: dict, replica: Path | None) -> bool:
     record = jobs.get(job, {})
     if record.get("result") in ("failure", "running"):
         return True
     backup = jobs.get("backup", {})
-    return (
-        job == "transfer"
-        and backup.get("result") == "success"
-        and backup["generation"] != record.get("generation")
-    )
+    if job != "transfer" or replica is None or backup.get("result") != "success":
+        return False
+    generation = backup["generation"]
+    if generation != record.get("generation"):
+        return True
+    try:
+        return not profile_backup.replicated(owner, generation, replica)
+    except (OSError, ValueError):
+        # Let the job record a failed verification without stopping other owners.
+        return True
 
 
 def _run_owner(
@@ -67,7 +72,7 @@ def _run_owner(
     if replica:
         work.append("transfer")
     for job in work:
-        if retry and not _needs_retry(job, jobs):
+        if retry and not _needs_retry(owner, job, jobs, replica):
             continue
         _record(path, state, owner, job, "running")
         try:

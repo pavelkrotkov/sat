@@ -281,8 +281,7 @@ def _transfer_source(profile_id: str, name: str) -> Path:
     return generation
 
 
-def transfer(profile_id: str, name: str, replica: Path) -> None:
-    generation = _transfer_source(profile_id, name)
+def _replica_target(profile_id: str, replica: Path) -> Path:
     target = replica / profile_id
     if (
         not replica.is_absolute()
@@ -294,6 +293,22 @@ def transfer(profile_id: str, name: str, replica: Path) -> None:
         or target.is_symlink()
     ):
         raise ProfileError("Expected an independent private replica directory.")
+    return target
+
+
+def replicated(profile_id: str, name: str, replica: Path) -> bool:
+    source = _transfer_source(profile_id, name)
+    destination = _replica_target(profile_id, replica) / name
+    return (
+        destination.is_dir()
+        and not destination.is_symlink()
+        and _inventory(source) == _inventory(destination)
+    )
+
+
+def transfer(profile_id: str, name: str, replica: Path) -> None:
+    generation = _transfer_source(profile_id, name)
+    target = _replica_target(profile_id, replica)
     target.mkdir(mode=0o700, exist_ok=True)
     with TemporaryDirectory(dir=target) as directory:
         expected = _inventory(generation)

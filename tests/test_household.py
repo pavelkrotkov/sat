@@ -234,3 +234,17 @@ def test_switch_to_local_keeps_transfer_history(parent, tmp_path):
         assert jobs["transfer"] == prior[owner]["transfer"]
         assert jobs["backup"]["generation"] != jobs["transfer"]["generation"]
         assert len(list((replica / owner).iterdir())) == 1
+
+
+def test_retry_populates_replacement_volume_without_new_snapshots(parent, tmp_path):
+    original, replacement = tmp_path / "original", tmp_path / "replacement"
+    for volume in original, replacement:
+        volume.mkdir(mode=0o700)
+    assert household.run("run", original) == 0
+    previous = status()
+    assert household.run("retry", replacement) == 0
+    for owner, jobs in status().items():
+        assert jobs["backup"] == previous[owner]["backup"]
+        generation = jobs["backup"]["generation"]
+        assert profile_backup.replicated(owner, generation, replacement)
+        assert profile_backup.replicated(owner, generation, original)
