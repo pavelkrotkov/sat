@@ -10,7 +10,7 @@ from time import time
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import PlainTextResponse, RedirectResponse
 
-from . import config, profiles
+from . import activity, config, profiles
 
 LIFETIME = 4 * 3600
 COOKIE = "satprep_login"
@@ -197,6 +197,14 @@ def parent(request: Request, scope: str):
     _authorize(request, scope, parent=True)
     return request.app.state.templates.TemplateResponse(
         request, "family.html", {"parent": True, "learners": profiles.list_profiles()}
+    )
+
+
+@router.get("/parent/{scope}/overview")
+def parent_overview(request: Request, scope: str):
+    _authorize(request, scope, parent=True)
+    return request.app.state.templates.TemplateResponse(
+        request, "overview.html", activity.overview()
     )
 
 
