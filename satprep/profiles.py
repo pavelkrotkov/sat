@@ -30,7 +30,13 @@ class Workspace:
         return (self.root / "nickname").read_text(encoding="utf-8")
 
     def rename(self, nickname: str) -> None:
-        (self.root / "nickname").write_text(_nickname(nickname), encoding="utf-8")
+        name = _nickname(nickname)
+        temporary = self.root / f".nickname-{uuid4().hex}"
+        try:
+            temporary.write_text(name, encoding="utf-8")
+            temporary.replace(self.root / "nickname")
+        finally:
+            temporary.unlink(missing_ok=True)
 
 
 def _nickname(value: str) -> str:
@@ -53,11 +59,15 @@ def create_profile(nickname: str) -> Workspace:
 
 
 def list_profiles() -> list[Workspace]:
-    return [
-        Workspace(marker.parent)
-        for marker in sorted((config.DATA_DIR / "profiles").glob("*/nickname"))
-        if re.fullmatch("[0-9a-f]{32}", marker.parent.name) and marker.is_file()
-    ]
+    workspaces = []
+    for root in sorted((config.DATA_DIR / "profiles").glob("*")):
+        if root.is_symlink() or not re.fullmatch("[0-9a-f]{32}", root.name):
+            continue
+        marker = root / "nickname"
+        workspace = Workspace(root)
+        if not marker.is_symlink() and marker.is_file() and not workspace.db_path.is_symlink():
+            workspaces.append(workspace)
+    return workspaces
 
 
 def resolve_profile(profile_id: str) -> Workspace:
