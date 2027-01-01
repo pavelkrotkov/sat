@@ -315,10 +315,13 @@ def _qbank_rows_from_file(path: Path) -> list[dict]:
 def _prepare_import(row, path):
     if "detail" in row:
         detail = row["detail"]
-        return qbank_fetch._normalize(detail, detail)
+        normalized = qbank_fetch._normalize(detail, detail)
+        if normalized:
+            normalized["_legacy"] = qbank_fetch.legacy_text(detail)
+        return normalized
     choices = _normalize_qbank_choices(row["choices"])
     correct = _letter(row["correct"])
-    if len(choices) < 2 or not correct:
+    if len(choices) < 2 or sum(c["letter"] == correct for c in choices) != 1 or not correct:
         return None
     for c in choices:
         c["is_correct"] = c["letter"] == correct
@@ -334,6 +337,7 @@ def _prepare_import(row, path):
         **media,
         "choices": choices,
         "correct": correct,
+        "_raw": (row["passage"], row["stem"]),
         "_legacy": (qbank_fetch._clean_html(row["passage"]), qbank_fetch._clean_html(row["stem"])),
     }
 

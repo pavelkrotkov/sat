@@ -282,11 +282,21 @@ def insert_qbank_row(conn, row: dict, batch: str) -> str:
         row["passage"], row["stem"], [c["text"] for c in choices], visuals
     )
     media = (images, visuals, json.dumps(images), json.dumps(visuals))
-    existing = match_question(conn, row, fp)
+    existing = _prior_question(conn, row, fp)
     if not existing:
         return _insert_new_qbank_row(conn, row, batch, fp, choices, media)
     if visuals and not _matches_source(existing, row):
         return "invalid"
+    if (
+        visuals
+        and existing["source"] == "college_board_question_bank"
+        and existing["visuals_json"] == "[]"
+        and existing["images_json"] == "[]"
+    ):
+        conn.execute(
+            "UPDATE questions SET passage=?,stem=? WHERE id=?",
+            (row["passage"], row["stem"], existing["id"]),
+        )
     if existing["choices_json"] == "[]":
         return _reconcile_choice_less(conn, existing["id"], row, existing, fp, media)
     return _reconcile_duplicate_metadata(conn, existing["id"], row, existing, media)
@@ -362,6 +372,7 @@ def fetch_qbank(
         if row is None:
             stats["invalid"] += 1
             continue
+        row["_legacy"] = legacy_text(detail)
         outcome = insert_qbank_row(conn, row, batch)
         stats[outcome] = stats.get(outcome, 0) + 1
         if i % 50 == 0:
@@ -446,18 +457,46 @@ def legacy_text(detail):
     return _clean_html(detail.get("stimulus")), _clean_html(detail.get("stem"))
 
 
+def _source_texts(row):
+    texts = {(row["passage"], row["stem"])}
+    for key in ("_legacy", "_raw"):
+        if key in row:
+            texts.add(row[key])
+    return texts
+
+
 def _matches_source(existing, candidate):
-    stored = (existing["passage"], existing["stem"])
-    current = (candidate["passage"], candidate["stem"])
-    return (
-        stored in (current, candidate.get("_legacy", current))
-        and existing["correct_letter"] == candidate["correct"]
-        and [c["text"] for c in candidate["choices"]]
-        == [
-            c.get("text") if isinstance(c, dict) else c
-            for c in json.loads(existing["choices_json"])
-        ]
-    )
+    def normalized(pair):
+        return tuple(" ".join(value.split()) for value in pair)
+
+    if normalized((existing["passage"], existing["stem"])) not in {
+        normalized(pair) for pair in _source_texts(candidate)
+    }:
+        return False
+    choices = json.loads(existing["choices_json"])
+    if not choices:
+        return not existing["correct_letter"] or existing["correct_letter"] == candidate["correct"]
+    return existing["correct_letter"] == candidate["correct"] and [
+        c["text"] for c in candidate["choices"]
+    ] == [c.get("text") if isinstance(c, dict) else c for c in choices]
+
+
+def _prior_question(conn, row, fp):
+    match = match_question(conn, row, fp)
+    if match or not (row.get("visuals") or "_raw" in row):
+        return match
+    # Pre-visual imports and Bluebook stored text fingerprints. Never merge
+    # two bank records with distinct visuals solely because prose matches.
+    for passage, stem in sorted(_source_texts(row)):
+        legacy = fpmod.fingerprint(passage, stem, [c["text"] for c in row["choices"]])
+        old = match_question(conn, {**row, "passage": passage, "stem": stem}, legacy)
+        if old and (
+            old["source"] != "college_board_question_bank"
+            or old["visuals_json"] == "[]"
+            or old["fingerprint"] == legacy
+        ):
+            return old
+    return None
 
 
 def _checkpoint_backfill(conn, index: int, total: int, stats: dict, label: str) -> None:

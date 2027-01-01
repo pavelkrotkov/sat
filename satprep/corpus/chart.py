@@ -83,7 +83,7 @@ def _static(root):
                 node[_CASE[key]] = node.attrs.pop(key)
 
 
-def _bounds(root):
+def _bounds(root, pad):
     box = root.get("viewBox")
     if box:
         values = [float(x) for x in re.split(r"[\s,]+", box.strip())]
@@ -95,15 +95,14 @@ def _bounds(root):
     if not (0 < w <= 2000 and 0 < h <= 2000 and w * h <= 1_500_000):
         raise ValueError("Invalid chart dimensions")
     # Some EQB axis labels extend beyond the original viewBox.
-    pad = 24
     root["viewBox"] = f"{x - pad} {y - pad} {w + 2 * pad} {h + 2 * pad}"
     root["width"] = str(w + 2 * pad)
     root["height"] = str(h + 2 * pad)
 
 
-def _render(root):
+def _render(root, *, pad=24):
     _static(root)
-    _bounds(root)
+    _bounds(root, pad)
     root["xmlns"] = "http://www.w3.org/2000/svg"
     try:
         return svg_to_bytes(
@@ -149,7 +148,7 @@ def verify_asset(data, suffix):
             raise ValueError("Missing SVG root")
         if not root.get("viewbox") and not root.get("width"):
             root["width"], root["height"] = "300", "150"
-        data = _render(root)
+        data = _render(root, pad=0)
     with Image.open(BytesIO(data)) as im:
         if not im.convert("RGBA").getchannel("A").getbbox():
             raise ValueError("Transparent chart")
@@ -196,7 +195,8 @@ def publish(images: dict[str, bytes], directory: Path):
             with target.open("xb") as stream:
                 stream.write(pixels)
         except FileExistsError:
-            pass
+            if target.is_symlink() or not target.is_file():
+                raise ValueError("Invalid bank image destination") from None
         with open(
             target, "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW)
         ) as stored:

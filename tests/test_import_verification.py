@@ -217,3 +217,59 @@ def test_generic_visual_exports_preserve_aliases_and_lines(db, tmp_path, figures
         "a1": "One\n\nTwo",
         "b2": "One\n\nTwo",
     }
+
+
+@pytest.mark.parametrize("missing_choices", [True, False])
+def test_visual_question_never_reenters_fresh_pool_from_history(db, figures, missing_choices):
+    conn, _ = db
+    source = qb._normalize(dict(DETAIL, stimulus="Example" + TABLE), META)
+    old = dict(source, visuals=[], images=[], ext_id="")
+    assert qb.insert_qbank_row(conn, old, "history") == "added"
+    conn.execute(
+        "UPDATE questions SET source='bluebook_test',pool='historical',provenance_json='{}',fingerprint='historical'"
+    )
+    if missing_choices:
+        conn.execute("UPDATE questions SET choices_json='[]'")
+    assert qb.insert_qbank_row(conn, source, "new") == "duplicate"
+    rows = conn.execute("SELECT pool,choices_json,visuals_json FROM questions").fetchall()
+    assert len(rows) == 1 and rows[0][0] == "historical"
+    assert json.loads(rows[0][1]) == source["choices"]
+    assert json.loads(rows[0][2]) == source["visuals"]
+
+
+def test_retired_visual_stays_retired_even_with_new_source_id(db, figures):
+    from satprep.provision import _import_questions
+
+    conn, _ = db
+    source = qb._normalize(dict(DETAIL, stimulus="Example" + TABLE), META)
+    qb.insert_qbank_row(conn, source, "retire")
+    conn.execute("UPDATE questions SET active=0")
+    row = conn.execute("SELECT fingerprint FROM questions").fetchone()
+    _import_questions(
+        conn,
+        {
+            "questions": [dict(source, ext_id="reissued", fingerprint=row[0], tags=[])],
+            "checksum": "test",
+        },
+    )
+    assert not conn.execute("SELECT id FROM questions WHERE active=1").fetchall()
+
+
+def test_bad_key_and_missing_visual_across_lines_are_invalid(db, tmp_path, figures):
+    conn, _ = db
+    rows = [
+        dict(ROW, stem="According to\nthe table, which?"),
+        dict(ROW, correct="D", visuals=[{"kind": "table", "html": TABLE}]),
+    ]
+    (tmp_path / "invalid.json").write_text(json.dumps(rows))
+    assert ingest_qbank(conn, tmp_path)["invalid"] == 2
+
+
+def test_invisible_asset_outside_original_viewport_is_rejected(tmp_path):
+    (tmp_path / "bad.svg").write_text(
+        '<svg viewBox="0 0 10 10"><circle cx="15" cy="15" r="1"/></svg>'
+    )
+    source = tmp_path / "input.json"
+    source.write_text(json.dumps([dict(ROW, visuals=[{"kind": "image", "file": "bad.svg"}])]))
+    with pytest.raises(ValueError):
+        build_bank(source, tmp_path / "release.json")

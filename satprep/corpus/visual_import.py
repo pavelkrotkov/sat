@@ -216,7 +216,7 @@ def _part(raw, visuals, assets):
 
 
 def require_visual(stem, visuals):
-    if not visuals and _VISUAL_PROMPT.search(stem):
+    if not visuals and _VISUAL_PROMPT.search(" ".join(stem.split())):
         raise ValueError("Question requires a missing visual")
 
 

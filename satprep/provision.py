@@ -81,6 +81,8 @@ def _import_questions(conn, bank: dict) -> None:
         if (
             ext in excluded_ids
             or fp in excluded
+            or fingerprint(row["passage"], row["stem"], [c["text"] for c in row["choices"]])
+            in excluded
             or fingerprint(row["passage"], row["stem"], []) in excluded
         ):
             if ext:
