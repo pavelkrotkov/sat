@@ -3,7 +3,6 @@
 import random
 
 from .. import ALGO_VERSION
-from ..analytics import domain_evidence
 from ..ids import opaque_id
 from .introduction import PER_DOMAIN, plan_introduction
 from .inventory import usable_questions
@@ -62,8 +61,7 @@ def start(conn, workspace, *, grade, goals, skip):
     return sid
 
 
-def practice_plan(conn, workspace, sid):
-    evidence = domain_evidence(conn, sid)
+def practice_plan(conn, workspace, sid, evidence):
     priority = max(evidence, key=lambda d: (d["attempted"] - d["correct"], d["low_conf_right"]))
     focus = (
         priority["domain"]
@@ -77,7 +75,16 @@ def practice_plan(conn, workspace, sid):
     attempted = {r[0] for r in conn.execute("SELECT DISTINCT question_id FROM attempts")}
     random.Random(sid).shuffle(candidates)
     candidates.sort(key=lambda q: q.id in attempted)
-    return {"domains": evidence, "focus": focus, "questions": candidates[:PER_DOMAIN]}
+    # Cover each domain before filling extra seats from the most plentiful one.
+    first = {}
+    rest = []
+    for q in candidates:
+        if q.official_domain in first:
+            rest.append(q)
+        else:
+            first[q.official_domain] = q
+    selected = [*first.values(), *rest][:PER_DOMAIN]
+    return {"domains": evidence, "focus": focus, "questions": selected}
 
 
 def start_practice(conn, questions):

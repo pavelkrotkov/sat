@@ -8,7 +8,7 @@ from satprep import analytics, config, profiles, server
 from satprep.db import db_context
 from satprep.training.progress import session_progress
 from satprep.training.sampler import select_drill
-from satprep.training.sessions import submit_answer
+from satprep.training.sessions import complete_session, submit_answer
 
 pytest_plugins = ["test_family"]
 
@@ -165,7 +165,7 @@ def test_intro_plan_uses_completed_profile_evidence_only(app, parent, letter, co
         for qid in ids:
             choice, rating = (letter, confidence) if qid == focus_id else ("A", 3)
             submit_answer(conn, sid, qid, choice, rating, 99000)
-        fresh = item(conn, domain, "new")
+        fresh = {item(conn, domain, f"new {i}") for i in range(6)}
         item(conn, domain, "missing", images=["missing.png"])
         assert analytics.practice_profile(conn, "tag")[0]["seen"] == 24
         assert analytics.recent_session_scores(conn) == []
@@ -184,13 +184,22 @@ def test_intro_plan_uses_completed_profile_evidence_only(app, parent, letter, co
     drill = browser.visit(form["action"], 303, action="practice")
     assert "timer" in browser.visit(drill)
     with db_context(learner.db_path) as conn:
-        practice_ids = session_progress(conn, drill.split("/")[-2]).ids
+        drill_id = drill.split("/")[-2]
+        practice_ids = session_progress(conn, drill_id).ids
         assert len(set(practice_ids)) == 6
-        assert practice_ids[0] == fresh
-        assert set(practice_ids) <= {*ids, fresh}
+        assert set(practice_ids) <= set(ids) | fresh
         if focus:
-            domain_ids = conn.execute("SELECT id FROM questions WHERE official_domain=?", (domain,))
-            assert set(practice_ids) <= {r[0] for r in domain_ids}
+            assert set(practice_ids) == fresh
+        else:
+            domains = dict(conn.execute("SELECT id, official_domain FROM questions"))
+            assert {domains[qid] for qid in practice_ids} == set(config.OFFICIAL_DOMAINS)
+            assert len(set(practice_ids) & fresh) == 3
+        for qid in practice_ids:
+            submit_answer(conn, drill_id, qid, "A", 3, 37500)
+        summary = complete_session(conn, drill_id)
+        assert summary["median_time_s"] == 37.5
+        assert analytics.session_comparison(conn, drill_id, summary)["baseline"] is None
+        assert [row["id"] for row in analytics.recent_session_scores(conn)] == [drill_id]
     admin, manage = parent
     admin.visit(manage, 303, nickname="Two", pin="987654")
     second = next(p for p in profiles.list_profiles() if p != learner)
