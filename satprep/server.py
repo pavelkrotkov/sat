@@ -138,6 +138,7 @@ def start_drill(request: Request, conn=Conn):
         "start.html",
         {
             "foundation_sid": open_session(conn, "foundation"),
+            "foundation_size": foundation.SIZE,
             "foundation_count": len(foundation.plan_foundation(conn, images)),
             "weak_tags": weak_tags,
             "reasoning_tags": sorted(REASONING_TAGS),

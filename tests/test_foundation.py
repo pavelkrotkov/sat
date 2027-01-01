@@ -104,3 +104,13 @@ def test_same_seed_respects_opposing_histories_before_either_learner_starts(pare
         for conn, learner, seen in [(first, one, x), (second, two, y)]:
             selected = plan_foundation(conn, learner.root / "images", seed="same")
             assert set(selected) == set(ids) - {seen}
+
+
+def test_foundation_labels_every_set_below_target_as_short(app, parent):
+    (learner,) = profiles.list_profiles()
+    browser = Browser(app)
+    base = browser.login(learner.profile_id, "765432")
+    for count in range(1, 9):
+        with db_context(learner.db_path) as conn:
+            item(conn, "", count, difficulty="easy")
+        assert ("Short session" in browser.visit(base + "/start")) == (count < 8)
