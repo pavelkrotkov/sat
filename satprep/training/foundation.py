@@ -44,7 +44,7 @@ def _progression(conn):
     return support, stretch
 
 
-def _available(conn, images: Path):
+def available(conn, images: Path):
     reserved = reserved_intro_ids(conn)
     for q in usable_questions(conn, images, pools_for("targeted_drill")):
         if q.id not in reserved and not q.seen_benchmark:
@@ -55,9 +55,7 @@ def recommendation(conn, images: Path) -> str:
     support, stretch = _progression(conn)
     if support:
         eligible = {
-            q.official_domain
-            for q in _available(conn, images)
-            if q.difficulty in ("easy", "medium")
+            q.official_domain for q in available(conn, images) if q.difficulty in ("easy", "medium")
         }
         support = [domain for domain in support if domain in eligible]
     if support:
@@ -76,7 +74,7 @@ def recommendation(conn, images: Path) -> str:
     )
 
 
-def _due_reviews(conn, now):
+def due_reviews(conn, now):
     # Open drills update spacing immediately. Only use a schedule set by a completed session.
     rows = conn.execute("""
         SELECT qs.question_id, qs.due_at FROM question_state qs
@@ -96,7 +94,7 @@ def plan_foundation(conn, images: Path, *, seed=None, now=None) -> list[int]:
     attempts = dict(conn.execute("SELECT question_id, COUNT(*) FROM attempts GROUP BY question_id"))
     easy, medium, hard, unknown = [], [], [], []
     domains = {}
-    for q in _available(conn, images):
+    for q in available(conn, images):
         domains[q.id] = q.official_domain
         group = {"easy": easy, "medium": medium, "hard": hard}.get(q.difficulty, unknown)
         group.append(q.id)
@@ -106,7 +104,7 @@ def plan_foundation(conn, images: Path, *, seed=None, now=None) -> list[int]:
         group.sort()
         rng.shuffle(group)
         group.sort(key=lambda qid: attempts.get(qid, 0))
-    due = _due_reviews(conn, now or now_local())
+    due = due_reviews(conn, now or now_local())
     known = set(easy + medium)
     reviews = [qid for qid in due if qid in known][:2]
     help_ids = [qid for qid in easy + medium if domains[qid] in support and qid not in reviews][:2]

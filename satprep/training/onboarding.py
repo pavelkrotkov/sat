@@ -6,6 +6,7 @@ from .. import ALGO_VERSION
 from ..ids import opaque_id
 from .introduction import PER_DOMAIN, plan_introduction
 from .inventory import usable_questions
+from .progress import open_question_ids
 from .sampler import persist_session
 
 
@@ -20,7 +21,7 @@ def can_start(conn, workspace):
     """).fetchone()
 
 
-def _save_plan(conn, sid, mode, ids):
+def _save_plan(conn, sid, mode, items):
     return persist_session(
         conn,
         {
@@ -28,7 +29,7 @@ def _save_plan(conn, sid, mode, ids):
             "mode": mode,
             "seed": sid,
             "algo_version": ALGO_VERSION,
-            "items": [{"question_id": qid} for qid in ids],
+            "items": items,
         },
     )
 
@@ -47,7 +48,7 @@ def start(conn, workspace, *, grade, goals, skip):
         plan = plan_introduction(conn, workspace.root / "images", seed=sid)
         if not plan.question_ids:
             raise ValueError("Not enough fresh questions for the introduction.")
-        _save_plan(conn, sid, "introduction", plan.question_ids)
+        _save_plan(conn, sid, "introduction", [{"question_id": qid} for qid in plan.question_ids])
 
     conn.execute("""CREATE TABLE onboarding (
         id INTEGER PRIMARY KEY CHECK(id=1),
@@ -69,10 +70,16 @@ def practice_plan(conn, workspace, sid, evidence):
         else None
     )
     questions = usable_questions(conn, workspace.root / "images", ("fresh_training",))
+    reserved = open_question_ids(conn)
     candidates = [
-        q for q in questions if not q.seen_benchmark and (not focus or q.official_domain == focus)
+        q
+        for q in questions
+        if q.id not in reserved
+        and not q.seen_benchmark
+        and (not focus or q.official_domain == focus)
     ]
     attempted = {r[0] for r in conn.execute("SELECT DISTINCT question_id FROM attempts")}
+    candidates.sort(key=lambda q: q.id)
     random.Random(sid).shuffle(candidates)
     candidates.sort(key=lambda q: q.id in attempted)
     # Cover each domain before filling extra seats from the most plentiful one.
@@ -87,5 +94,8 @@ def practice_plan(conn, workspace, sid, evidence):
     return {"domains": evidence, "focus": focus, "questions": selected}
 
 
-def start_practice(conn, questions):
-    return _save_plan(conn, opaque_id(), "targeted_drill", (q.id for q in questions))
+def start_practice(conn, questions, *, daily=False):
+    items = [{"question_id": q.id} for q in questions]
+    if daily:
+        items[0]["daily"] = True
+    return _save_plan(conn, opaque_id(), "foundation" if daily else "targeted_drill", items)
