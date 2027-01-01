@@ -8,6 +8,7 @@
 {% block content %}
 {% if parent %}
 <h1>Manage learners</h1>
+<a href="/parent/{{ scope }}/overview">Household activity</a>
 <p>Use 6–12 digits for a PIN. Resetting a PIN signs the learner out everywhere.</p>
 {% for profile in learners %}
 <form class="stack" method="post" action="/parent/{{ scope }}">
