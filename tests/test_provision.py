@@ -151,3 +151,55 @@ def test_invalid_bank_never_publishes_questions(bank):
         provision(a.profile_id, bank)
     with db_context(a.db_path) as conn:
         assert not conn.execute("SELECT 1 FROM questions").fetchone()
+
+
+def test_rejected_init_leaves_no_assets(bank, tmp_path):
+    learner = create_profile("A")
+    source = tmp_path / "source.json"
+    rows = json.loads(source.read_text())
+    rows[2]["visuals"] = rows[0]["visuals"]
+    source.write_text(json.dumps([rows[2]]))
+    build_bank(source, bank)
+    with pytest.raises(ValueError, match="fresh training"):
+        provision(learner.profile_id, bank)
+    assert not list((learner.root / "images").iterdir())
+    with db_context(learner.db_path) as conn:
+        assert not conn.execute("SELECT 1 FROM questions").fetchone()
+
+
+def test_retired_enriched_question_only_excludes_same_choices(bank, tmp_path):
+    learner = create_profile("A")
+    provision(learner.profile_id, bank)
+    with db_context(learner.db_path) as conn:
+        conn.execute(
+            "UPDATE questions SET active=0, fingerprint='old-choice-less-key' WHERE stem='Toy 7?'"
+        )
+    source = tmp_path / "source.json"
+    rows = json.loads(source.read_text())
+    rows[2]["ext_id"] = "changed-id"
+    rows.append(dict(rows[2], ext_id="distinct", choices=["maybe", "never"]))
+    source.write_text(json.dumps(rows))
+    build_bank(source, bank)
+    provision(learner.profile_id, bank, refresh=True)
+    with db_context(learner.db_path) as conn:
+        assert [
+            r[0]
+            for r in conn.execute(
+                "SELECT source_question_number FROM questions WHERE stem='Toy 7?' AND active=1"
+            )
+        ] == ["distinct"]
+
+
+def test_retired_external_id_stays_retired_after_content_change(bank, tmp_path):
+    learner = create_profile("A")
+    provision(learner.profile_id, bank)
+    with db_context(learner.db_path) as conn:
+        conn.execute("UPDATE questions SET active=0,source_question_number='' WHERE stem='Toy 7?'")
+    source = tmp_path / "source.json"
+    rows = json.loads(source.read_text())
+    rows[2]["stem"] = "Revised wording?"
+    source.write_text(json.dumps(rows))
+    build_bank(source, bank)
+    provision(learner.profile_id, bank, refresh=True)
+    with db_context(learner.db_path) as conn:
+        assert not conn.execute("SELECT 1 FROM questions WHERE stem='Revised wording?'").fetchone()

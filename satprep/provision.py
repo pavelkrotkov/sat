@@ -2,7 +2,9 @@
 
 import argparse
 import base64
+import json
 import sqlite3
+from contextlib import ExitStack
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -18,32 +20,57 @@ from .training.inventory import ready_questions
 POOLS = ("fresh_training", "protected_benchmark")
 
 
-def readiness(conn, images: Path) -> dict[str, dict[str, int]]:
+def readiness(
+    conn, images: Path, *, pending: frozenset[str] = frozenset()
+) -> dict[str, dict[str, int]]:
     counts = {domain: dict.fromkeys(POOLS, 0) for domain in OFFICIAL_DOMAINS}
     for pool in POOLS:
-        for question in ready_questions(conn, images, pool):
+        for question in ready_questions(conn, images, pool, pending=pending):
             if question.official_domain in counts:
                 counts[question.official_domain][pool] += 1
     return counts
 
 
-def _install_images(images: Path, assets: dict) -> None:
+def _install_images(images: Path, assets: dict, rollback: ExitStack) -> None:
     if images.is_symlink() or not images.is_dir():
         raise ValueError("Restore the learner's private images directory.")
     with TemporaryDirectory(dir=images) as directory:
         for name, encoded in assets.items():
             temporary = Path(directory) / name
-            temporary.write_bytes(base64.b64decode(encoded))
-            temporary.replace(images / name)
+            data = base64.b64decode(encoded)
+            target = images / name
+            if target.is_symlink():
+                raise ValueError("Linked bank image.")
+            if target.exists():
+                if target.read_bytes() != data:
+                    raise ValueError("Existing bank image differs from its content digest.")
+                continue
+            temporary.write_bytes(data)
+        for temporary in Path(directory).iterdir():
+            target = images / temporary.name
+            temporary.replace(target)
+            rollback.callback(target.unlink, missing_ok=True)
+
+
+def _retired(conn):
+    # Unlike a live fetch, refreshing the local bank respects retired questions.
+    excluded_ids = set()
+    excluded = set()
+    for record in conn.execute(
+        "SELECT passage, stem, choices_json, source, source_question_number, provenance_json FROM questions WHERE active=0"
+    ):
+        passage, stem, choices, source, ext, provenance = record
+        external = json.loads(provenance or "{}").get("external_id")
+        if external:
+            excluded_ids.add(external)
+        if source == "college_board_question_bank" and ext:
+            excluded_ids.add(ext)
+        excluded.add(fingerprint(passage, stem, [c["text"] for c in json.loads(choices)]))
+    return excluded_ids, excluded
 
 
 def _import_questions(conn, bank: dict) -> None:
-    # Unlike a live fetch, refreshing the local bank respects retired questions.
-    retired = conn.execute(
-        "SELECT fingerprint, source, source_question_number FROM questions WHERE active=0"
-    ).fetchall()
-    excluded_ids = {ext for _, src, ext in retired if src == "college_board_question_bank" and ext}
-    excluded = {row[0] for row in retired}
+    excluded_ids, excluded = _retired(conn)
     for row in bank["questions"]:
         fp = row["fingerprint"]
         if (
@@ -70,7 +97,7 @@ def provision(profile_id: str, source: Path, *, refresh: bool = False) -> dict[s
             "Raster images require --extra bank."
         ) from exc
     images = workspace.root / "images"
-    with db_context(workspace.db_path) as conn:
+    with ExitStack() as rollback, db_context(workspace.db_path) as conn:
         conn.execute("BEGIN IMMEDIATE")
         initialized = conn.execute(
             "SELECT 1 FROM questions WHERE source='college_board_question_bank' LIMIT 1"
@@ -80,10 +107,12 @@ def provision(profile_id: str, source: Path, *, refresh: bool = False) -> dict[s
                 "Use refresh for an existing bank." if initialized else "Use init first."
             )
         _import_questions(conn, bank)
-        _install_images(images, bank["assets"])
-        counts = readiness(conn, images)
+        counts = readiness(conn, images, pending=frozenset(bank["assets"]))
         if not refresh and not any(row["fresh_training"] for row in counts.values()):
             raise ValueError("Add fresh training questions to the bank and run init again.")
+        _install_images(images, bank["assets"], rollback)
+        conn.commit()
+        rollback.pop_all()
         return counts
 
 
