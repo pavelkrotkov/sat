@@ -38,6 +38,11 @@ defaults. Avahi provides the machine's normal `<hostname>.local` mDNS name.
 
 ## Keeping the corpus current
 
+Profile sync updates only the selected learner. The legacy service reads a
+separate database. Before expecting synced items in the web app, finish
+household setup, set `SATPREP_FAMILY=1` in the serving unit, restart the
+service and verify the learner ID on the household sign-in screen.
+
 Use one dedicated source directory per learner. Keep the scraper's
 `outputs/wrong_questions.json`, `artifacts/html/` and `artifacts/images/`
 together inside it. After verifying the account, put the learner's full ID

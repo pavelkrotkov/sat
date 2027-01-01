@@ -186,13 +186,13 @@ def restore_corpus(
     archive_path = resolve_archive_path(archive_path)
     stats = {"lines": 0, "restored": 0, "duplicates": 0, "invalid": 0}
     body = _archive_body(archive_path, profile_id)
-    _restore_lines(conn, archive_path, stats, body)
+    _restore_lines(conn, archive_path, stats, body, merge_details=bool(profile_id))
     if profile_id and stats["invalid"]:
         raise ValueError("Invalid learner archive records.")
     return stats
 
 
-def _restore_record(conn, rec: dict, stats: dict) -> None:
+def _restore_record(conn, rec: dict, stats: dict, *, merge_details: bool) -> None:
     if not rec.get("fingerprint") or not rec.get("correct_letter"):
         stats["invalid"] += 1
         return
@@ -231,9 +231,21 @@ def _restore_record(conn, rec: dict, stats: dict) -> None:
     )
     if cur.rowcount == 0:
         stats["duplicates"] += 1
+        if merge_details:
+            row = conn.execute(
+                "SELECT id FROM questions WHERE fingerprint=?", (rec["fingerprint"],)
+            ).fetchone()
+            if row is None:
+                raise ValueError("Invalid learner question.")
+            _restore_details(conn, row[0], rec)
         return
     qid = cur.lastrowid
     conn.execute("INSERT INTO question_state (question_id) VALUES (?)", (qid,))
+    _restore_details(conn, qid, rec)
+    stats["restored"] += 1
+
+
+def _restore_details(conn, qid, rec):
     for item in rec.get("tags", []):
         if isinstance(item, dict):
             tag, origin = item["tag"], item.get("origin", "archive")
@@ -260,10 +272,11 @@ def _restore_record(conn, rec: dict, stats: dict) -> None:
                 occurrence.get("scraped_at") or "",
             ),
         )
-    stats["restored"] += 1
 
 
-def _restore_lines(conn, archive_path: Path, stats: dict, body: str) -> None:
+def _restore_lines(
+    conn, archive_path: Path, stats: dict, body: str, *, merge_details: bool
+) -> None:
     for line_no, line in enumerate(body.split("\n"), 1):
         line = line.strip()
         if not line:
@@ -283,4 +296,4 @@ def _restore_lines(conn, archive_path: Path, stats: dict, body: str) -> None:
                 f"by this build (expects v{ARCHIVE_VERSION}); "
                 "upgrade satprep or use the matching release."
             )
-        _restore_record(conn, rec, stats)
+        _restore_record(conn, rec, stats, merge_details=merge_details)

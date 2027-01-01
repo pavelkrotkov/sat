@@ -295,3 +295,31 @@ def test_live_owner_probe_honors_wal_without_changing_shared_memory(learners):
         before = _files()
         run("check-transfer", a.profile_id)
         assert _files() == before
+
+
+def test_restore_fills_missing_details_for_existing_questions(learners):
+    learner, _ = learners
+    _scrape(learner, 2)
+    run("ingest", learner.profile_id)
+    with db_context(learner.db_path) as conn:
+        qid = conn.execute("SELECT min(id) FROM questions").fetchone()[0]
+        conn.execute("INSERT INTO question_tags VALUES (?, 'synthetic', 'manual', '')", (qid,))
+    run("export", learner.profile_id)
+    with db_context(learner.db_path) as conn:
+        conn.execute("DELETE FROM question_tags")
+        conn.execute("DELETE FROM bluebook_occurrences")
+        conn.execute("UPDATE questions SET rationale='current' WHERE id=?", (qid,))
+    for _ in range(2):
+        run("restore", learner.profile_id)
+    with db_context(learner.db_path) as conn:
+        assert conn.execute("SELECT count(*) FROM bluebook_occurrences").fetchone()[0] == 2
+        assert (
+            conn.execute("SELECT question_id FROM question_tags WHERE tag='synthetic'").fetchone()[
+                0
+            ]
+            == qid
+        )
+        assert (
+            conn.execute("SELECT rationale FROM questions WHERE id=?", (qid,)).fetchone()[0]
+            == "current"
+        )
