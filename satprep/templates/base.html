@@ -10,6 +10,7 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+{% macro identity(profile) %}{{ profile.nickname }} · {{ profile.profile_id[-8:] }}{% endmacro %}
 {% if household or learner %}
 <nav aria-label="Household">
   <a href="{{ prefix }}/" class="brand">satprep</a>
@@ -21,7 +22,7 @@
 </nav>
 {% if scope %}
 <form method="post" action="/logout/{{ scope }}" class="inline">
-  <strong>{{ learner.nickname if learner else "Parent" }}</strong>
+  <strong>Signed in as {{ identity(learner) if learner else "Parent" }}</strong>
   <button type="submit" class="btn ghost">Sign out &amp; switch</button>
 </form>
 {% endif %}

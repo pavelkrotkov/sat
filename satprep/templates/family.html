@@ -12,6 +12,7 @@
 {% for profile in learners %}
 <form class="stack" method="post" action="/parent/{{ scope }}">
   <input type="hidden" name="profile_id" value="{{ profile.profile_id }}">
+  <strong>{{ identity(profile) }}</strong>
   <label>Nickname <input name="nickname" value="{{ profile.nickname }}" required></label>
   {{ pin_field("New PIN (leave blank to keep current)", false) }}
   <button class="btn">Save changes</button>
@@ -24,12 +25,13 @@
   <button class="btn">Add learner</button>
 </form>
 {% elif ready %}
+{% if scope and not learner %}<a href="/parent/{{ scope }}">Manage learners</a>{% endif %}
 <h1>Who’s practicing?</h1>
 <form class="stack" method="post" action="/login">
   <label>Profile
     <select name="owner">
       {% for profile in learners %}
-      <option value="{{ profile.profile_id }}">{{ profile.nickname }}</option>
+      <option value="{{ profile.profile_id }}">{{ identity(profile) }}</option>
       {% endfor %}
       <option value="parent">Parent · manage learners</option>
     </select>

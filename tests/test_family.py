@@ -222,3 +222,33 @@ def test_colliding_drills_and_switched_browser(app, parent, monkeypatch):
             rows = db.execute("SELECT correct,self_report_reason FROM attempts").fetchall()
             assert [tuple(r) for r in rows] == [(learner.nickname == "Two", "")] * 2
             assert db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 1
+
+
+def test_picker_shows_current_login_and_distinguishes_duplicate_names(app, parent):
+    admin, manage = parent
+    admin.visit(manage, 303, nickname="One", pin="765432")
+    learners = profiles.list_profiles()
+    labels = {p.profile_id: f"One · {p.profile_id[-8:]}" for p in learners}
+    assert len(labels) == 2
+    management = BeautifulSoup(admin.visit(manage), "html.parser")
+    for owner, label in labels.items():
+        assert label in management.find("input", value=owner).find_parent("form").text
+    picker = BeautifulSoup(admin.visit("/"), "html.parser")
+    assert "Signed in as Parent" in picker.text
+    assert picker.find("a", href=manage)
+    for owner, label in labels.items():
+        assert picker.find("option", value=owner).text == label
+    logout = picker.select_one('form[action^="/logout/"]')["action"]
+    admin.visit(logout, 303, logout=1)
+    admin.visit(manage, 403)
+    assert "Signed in as" not in admin.visit("/")
+
+    for owner, label in labels.items():
+        base = admin.login(owner, "765432")
+        assert f"Signed in as {label}" in admin.visit(base + "/")
+        picker = BeautifulSoup(admin.visit("/"), "html.parser")
+        assert f"Signed in as {label}" in picker.text
+        assert picker.find("a", href=base + "/history")
+        logout = picker.select_one('form[action^="/logout/"]')["action"]
+        admin.visit(logout, 303, logout=1)
+        admin.visit(base + "/", 403)

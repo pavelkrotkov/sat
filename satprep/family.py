@@ -87,17 +87,31 @@ def _token(request):
     return hashlib.sha256(request.cookies.get(COOKIE, "").encode()).hexdigest()
 
 
+def _active(db, request):
+    row = db.execute(
+        "SELECT * FROM logins WHERE token=? AND expires>?", (_token(request), time())
+    ).fetchone()
+    if row and row["generation"] == _generation(row["owner"]):
+        return row
+    return None
+
+
 @router.get("/")
 def picker(request: Request):
     with _store() as db:
-        ready = db.execute("SELECT 1 FROM accounts WHERE owner='parent'").fetchone()
-        learners = [
-            p
-            for p in profiles.list_profiles()
-            if db.execute("SELECT 1 FROM accounts WHERE owner=?", (p.profile_id,)).fetchone()
-        ]
+        enrolled = {row["owner"] for row in db.execute("SELECT owner FROM accounts")}
+        learners = {p.profile_id: p for p in profiles.list_profiles() if p.profile_id in enrolled}
+        active = _active(db, request)
+    if active and active["owner"] == "parent":
+        request.state.scope = active["scope"]
+    elif active and active["owner"] in learners:
+        request.state.scope = active["scope"]
+        request.state.workspace = learners[active["owner"]]
+        request.state.prefix = f"/practice/{active['scope']}"
     return request.app.state.templates.TemplateResponse(
-        request, "family.html", {"ready": ready, "local": _local(request), "learners": learners}
+        request,
+        "family.html",
+        {"ready": "parent" in enrolled, "local": _local(request), "learners": learners.values()},
     )
 
 
@@ -165,15 +179,8 @@ def logout(request: Request, scope: str):
 
 def _authorize(request, scope, *, parent):
     with _store() as db:
-        row = db.execute(
-            "SELECT * FROM logins WHERE token=? AND scope=? AND expires>?",
-            (_token(request), scope, time()),
-        ).fetchone()
-    if (
-        not row
-        or (row["owner"] == "parent") != parent
-        or row["generation"] != _generation(row["owner"])
-    ):
+        row = _active(db, request)
+    if not row or row["scope"] != scope or (row["owner"] == "parent") != parent:
         raise HTTPException(403, "Return to / and sign in again.")
     request.state.scope = scope
     return row["owner"]
