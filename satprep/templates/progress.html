@@ -4,6 +4,13 @@
 {% block content %}
 <h1>Progress</h1>
 
+{% if d.introduction %}
+<section>
+  <h2>Completed introduction</h2>
+  <a href="{{ prefix }}/results/{{ d.introduction.id }}">Reopen your untimed results and practice plan</a>
+</section>
+{% endif %}
+
 {% if d.all_sessions %}
 <section>
   <h2>Completed sessions</h2>
@@ -16,7 +23,7 @@
     {% endfor %}
   </div>
 </section>
-{% else %}
+{% elif not d.introduction %}
 <p class="muted">No completed sessions yet.</p>
 {% endif %}
 

@@ -532,3 +532,16 @@ def test_all_completed_sessions_empty_when_nothing_finished(db):
     conn, _ = db
     conn.commit()
     assert recent_session_scores(conn, limit=None) == []
+
+
+def test_repeated_followup_is_exact_practice_even_when_both_drills_were_planned_first(db):
+    conn, _ = db
+    ids = [add_question(conn, stem=f"Practice {i}", pool="fresh_training") for i in range(6)]
+    for sid in ("first", "second"):
+        _session(conn, sid, "targeted_drill")
+    for sid in ("first", "second"):
+        for qid in ids:
+            _attempt(conn, sid, qid, correct=1, mode="targeted_drill")
+    buckets = transfer_performance(conn)
+    assert buckets["old_exact_questions"]["n"] == 6
+    assert buckets["fresh_other"]["n"] == 6

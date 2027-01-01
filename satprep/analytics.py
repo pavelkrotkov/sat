@@ -13,6 +13,20 @@ from .training.attempt_evidence import diagnosed_attempts
 from .training.weakness import cached_profile, ensure_current, risk_scores
 
 
+def domain_evidence(conn, session_id: str | None = None) -> list[dict]:
+    rows = conn.execute(
+        """SELECT q.official_domain AS domain, COUNT(*) AS attempted, SUM(a.correct) AS correct,
+                  SUM(CASE WHEN a.correct=1 AND a.confidence<=2 THEN 1 ELSE 0 END) AS low_conf_right
+           FROM attempts a JOIN sessions s ON s.id=a.session_id
+           JOIN questions q ON q.id=a.question_id
+           WHERE s.status='completed' AND a.mode!='historical'
+             AND (? IS NULL OR s.id=?)
+           GROUP BY q.official_domain ORDER BY domain""",
+        (session_id, session_id),
+    )
+    return [dict(row) for row in rows]
+
+
 def skill_accuracy(conn) -> list[dict]:
     rows = conn.execute(
         """SELECT q.official_skill AS skill,
@@ -115,11 +129,13 @@ def transfer_performance(conn) -> dict:
         """SELECT a.correct AS c, a.question_id AS question_id,
                   CASE WHEN s.mode='fresh_benchmark' THEN 'benchmark_session'
                        ELSE '' END AS bench,
-                  q.pool AS pool
+                  q.pool AS pool,
+                  EXISTS (SELECT 1 FROM attempts prior
+                          WHERE prior.question_id=a.question_id AND prior.id<a.id) AS repeated
            FROM attempts a
            JOIN sessions s ON s.id=a.session_id
            JOIN questions q ON q.id=a.question_id
-           WHERE a.mode != 'historical'"""
+           WHERE a.mode NOT IN ('historical', 'introduction')"""
     ).fetchall()
     buckets = {
         "old_exact": [0, 0],
@@ -131,7 +147,7 @@ def transfer_performance(conn) -> dict:
         if r["bench"] == "benchmark_session":
             buckets["protected_benchmark"][0] += r["c"]
             buckets["protected_benchmark"][1] += 1
-        elif r["pool"] == "historical":
+        elif r["pool"] == "historical" or r["repeated"]:
             buckets["old_exact"][0] += r["c"]
             buckets["old_exact"][1] += 1
         elif any(t in weak_tag_names for t in tag_map.get(r["question_id"], []) or []):
@@ -171,7 +187,7 @@ def trend_by_tag(conn, window: int = 30) -> list[dict]:
            FROM attempts a
            JOIN questions q ON q.id=a.question_id
            JOIN effective_question_tags qt ON qt.question_id=q.id
-           WHERE a.attempted_at >= ? AND a.mode != 'historical'
+           WHERE a.attempted_at >= ? AND a.mode NOT IN ('historical', 'introduction')
            GROUP BY 1 HAVING n >= 2""",
         (cutoff,),
     ).fetchall()
@@ -231,7 +247,7 @@ def recent_session_scores(
                   COUNT(a.id) AS n, COALESCE(SUM(a.correct), 0) AS c
            FROM sessions s
            JOIN attempts a ON a.session_id = s.id AND a.mode != 'historical'
-           WHERE s.status = 'completed'
+           WHERE s.status = 'completed' AND s.mode != 'introduction'
              AND (? IS NULL OR s.id != ?)
            GROUP BY s.id
            HAVING n > 0

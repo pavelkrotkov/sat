@@ -16,7 +16,13 @@ from fastapi.templating import Jinja2Templates
 
 from . import config, family
 from . import reports as reports_mod
-from .analytics import corpus_summary, full_dashboard, recent_session_scores, session_comparison
+from .analytics import (
+    corpus_summary,
+    domain_evidence,
+    full_dashboard,
+    recent_session_scores,
+    session_comparison,
+)
 from .config import REASONING_TAGS
 from .corpus.questions import load as load_question
 from .corpus.tags import all_tags_with_origin, set_manual, suppress
@@ -322,6 +328,15 @@ def feedback_reason(sid: str, idx: int, reason: str = Form(...), conn=Conn):
     return RedirectResponse(_next_url(sid, state), status_code=303)
 
 
+def _intro_plan(conn, workspace, sid):
+    if not workspace:
+        raise HTTPException(409, "Introduction results require a learner workspace.")
+    evidence = domain_evidence(conn, sid)
+    if not evidence:
+        raise HTTPException(409, "No completed introduction answers available.")
+    return onboarding.practice_plan(conn, workspace, sid, evidence)
+
+
 @practice.get("/results/{sid}", response_class=HTMLResponse)
 def results(request: Request, sid: str, conn=Conn):
     state = session_progress(conn, sid)
@@ -329,6 +344,9 @@ def results(request: Request, sid: str, conn=Conn):
         return RedirectResponse("/start", status_code=303)
     if state.next_index is not None:
         return RedirectResponse(_next_url(sid, state), status_code=303)
+    if state.mode == "introduction":
+        plan = _intro_plan(conn, _context(request)["learner"], sid)
+        return templates.TemplateResponse(request, "intro_results.html", {"sid": sid, **plan})
     summary = complete_session(conn, sid)
     comparison = session_comparison(conn, sid, summary)
     return templates.TemplateResponse(
@@ -340,6 +358,22 @@ def results(request: Request, sid: str, conn=Conn):
             "comparison": comparison,
         },
     )
+
+
+@practice.post("/introduction/{sid}/practice")
+def practice_after_intro(request: Request, sid: str, conn=Conn):
+    workspace = _context(request)["learner"]
+    state = session_progress(conn, sid)
+    if not state or state.mode != "introduction" or state.next_index is not None:
+        raise HTTPException(409, "Finish your introduction first.")
+    plan = _intro_plan(conn, workspace, sid)
+    if not plan["questions"]:
+        raise HTTPException(409, "No practice questions available.")
+    for q in plan["questions"]:
+        _require_visible(workspace, q.images, q.visuals)
+    drill = onboarding.start_practice(conn, plan["questions"])
+    _commit(conn)
+    return RedirectResponse(f"/question/{drill}/0", status_code=303)
 
 
 @practice.get("/review/{sid}", response_class=HTMLResponse)
@@ -371,6 +405,9 @@ def progress(request: Request, conn=Conn):
     """
     d = full_dashboard(conn)
     d["all_sessions"] = recent_session_scores(conn, limit=None)
+    d["introduction"] = conn.execute(
+        "SELECT id FROM sessions WHERE mode='introduction' AND status='completed'"
+    ).fetchone()
     return templates.TemplateResponse(
         request,
         "progress.html",
