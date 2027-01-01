@@ -18,6 +18,7 @@ from ..corpus.tags import tags_by_question
 from ..ids import session_id
 from .candidates import Candidate, row_field
 from .composition import MODE_COMPOSITIONS, compose, eligible_for, pools_for
+from .progress import open_introduction, session_progress
 from .weakness import cached_profile, compute_weakness
 
 
@@ -33,7 +34,12 @@ def _load_candidates(conn, include_pools: tuple[str, ...]) -> list[Candidate]:
     ):
         hist_map[r["question_id"]] = r["c"]
     out = []
+    sid = open_introduction(conn)
+    intro = session_progress(conn, sid) if sid else None
+    reserved = set(intro.ids) if intro else set()
     for question in questions:
+        if question.id in reserved:
+            continue
         c = Candidate(question, tag_map.get(question.id, []))
         c.state = state_map.get(question.id)
         c.hist_correct = hist_map.get(question.id)

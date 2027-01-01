@@ -7,11 +7,15 @@
 <p class="drill-meta">
   <span>Question {{ idx + 1 }} of {{ total }}</span>
   {% if streak %}<span class="streak">{{ streak }} in a row</span>{% endif %}
+  {% if untimed %}
+  <a href="{{ prefix }}/">Pause and return home</a>
+  {% else %}
   <span class="timer" id="timer">0:00</span>
+  {% endif %}
 </p>
 <form method="post" action="{{ prefix }}/answer/{{ sid }}/{{ idx }}" id="answer-form">
   <input type="hidden" name="question_id" value="{{ q.id }}">
-  <input type="hidden" name="elapsed_ms" id="elapsed_ms" value="0">
+  {% if not untimed %}<input type="hidden" name="elapsed_ms" id="elapsed_ms" value="0">{% endif %}
   {% include '_question_context.html' %}
   {# Each confidence control is itself the submit button: a submit button
      carries its own name/value, so this is two taps and no scroll to a

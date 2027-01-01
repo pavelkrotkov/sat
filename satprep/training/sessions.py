@@ -54,9 +54,11 @@ def submit_answer(
     if sess is None:
         raise ValueError(f"Unknown session {session_id}")
 
-    plan_ids = {item["question_id"] for item in json.loads(sess["plan_json"])}
+    plan_ids = [item["question_id"] for item in json.loads(sess["plan_json"])]
     if question_id not in plan_ids:
         raise ValueError(f"Question {question_id} is not part of session {session_id}")
+    if sess["mode"] == "introduction":
+        return _stage_answer(conn, session_id, plan_ids, question_id, chosen_letter, confidence)
     prior = conn.execute(
         "SELECT id, correct, chosen_letter FROM attempts WHERE session_id=? AND question_id=?",
         (session_id, question_id),
@@ -71,7 +73,29 @@ def submit_answer(
     return result
 
 
-def _record_attempt(conn, session_id, question_id, chosen_letter, confidence, time_ms):
+def _stage_answer(conn, sid, ids, qid, letter, confidence):
+    """Keep keys and scoring effects out of history, reports and practice until the last answer."""
+    if not conn.in_transaction:
+        conn.execute("BEGIN IMMEDIATE")
+    raw = conn.execute("SELECT answers FROM onboarding").fetchone()[0]
+    if raw is None:
+        return {"duplicate": True}
+    saved = json.loads(raw)
+    if qid in ids[: len(saved)]:
+        return {"duplicate": True}
+    if qid != ids[len(saved)]:
+        raise ValueError("Answer the current introduction question first.")
+    saved.append((letter, confidence, utc_now()))
+    conn.execute("UPDATE onboarding SET answers=?", (json.dumps(saved),))
+    if len(saved) == len(ids):
+        for question_id, (choice, rating, when) in zip(ids, saved, strict=True):
+            _record_attempt(conn, sid, question_id, choice, rating, None, when)
+        finish_covered_sessions(conn, (sid,))
+        conn.execute("UPDATE onboarding SET answers=NULL")
+    return {"duplicate": False}
+
+
+def _record_attempt(conn, session_id, question_id, chosen_letter, confidence, time_ms, when=None):
     q = load(conn, question_id)
     if q is None:
         raise ValueError(f"Question {question_id} not found")
@@ -89,7 +113,7 @@ def _record_attempt(conn, session_id, question_id, chosen_letter, confidence, ti
             confidence,
             time_ms,
             session_id,
-            utc_now(),
+            when or utc_now(),
         ),
     )
     update_after_attempt(conn, question_id, correct, confidence)
