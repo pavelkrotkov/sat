@@ -389,9 +389,7 @@ def test_parent_overview_week_and_access(app, parent, monkeypatch):
     second = next(p for p in profiles.list_profiles() if p.nickname == "Two")
     student = Browser(app)
     practice = student.login(second.profile_id, "234567")
-    student.visit(path, 403)
     student.visit(practice.replace("/practice/", "/parent/") + "/overview", 403)
-    Browser(app).visit(path, 403)
 
     monday = datetime(2026, 3, 2).astimezone()
     now = monday + timedelta(hours=12)
@@ -437,6 +435,9 @@ def test_parent_overview_week_and_access(app, parent, monkeypatch):
                VALUES ('partial',?,1,?,7000,'drill')""",
             (qid, now.isoformat()),
         )
+    for client in (student, Browser(app)):
+        denied = client.visit(path, 403)
+        assert learner.profile_id[-8:] not in denied and "Questions answered" not in denied
     before = [p.db_path.read_bytes() for p in (learner, second)]
     page = BeautifulSoup(browser.visit(path), "html.parser")
     assert page.find("a", href=manage, string="Manage learners")
@@ -454,7 +455,9 @@ def test_parent_overview_week_and_access(app, parent, monkeypatch):
     assert f"Two · {second.profile_id[-8:]}" in student.visit(practice + "/")
 
 
-def test_overview_distinguishes_unavailable_empty_and_untimed(parent):
+def test_overview_distinguishes_unavailable_empty_and_untimed(parent, monkeypatch):
+    now = datetime(2026, 3, 4, 12).astimezone()
+    monkeypatch.setattr(clock, "now_local", lambda: now)
     browser, manage = parent
     missing = profiles.create_profile("Missing")
     missing.db_path.unlink()
@@ -466,7 +469,7 @@ def test_overview_distinguishes_unavailable_empty_and_untimed(parent):
         db.execute(
             """INSERT INTO attempts(session_id,question_id,correct,attempted_at)
                       VALUES ('open',?,1,?)""",
-            (qid, clock.utc_now()),
+            (qid, now.isoformat()),
         )
     page = BeautifulSoup(browser.visit(manage + "/overview"), "html.parser")
     entries = _overview_entries(page)
