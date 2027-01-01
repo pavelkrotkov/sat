@@ -4,6 +4,7 @@ import asyncio
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from pathlib import Path
 from urllib.parse import urlencode
 
 import pytest
@@ -315,3 +316,56 @@ def test_household_does_not_score_unavailable_figures(app, parent, column, conte
     student.visit(f"{base}/answer/{sid}/0", 409, question_id=qid, letter="B", confidence=3)
     with db_context(learner.db_path) as db:
         assert db.execute("SELECT COUNT(*) FROM attempts").fetchone()[0] == 0
+
+
+def test_failed_profile_publication_preserves_credentials_and_sessions(app, parent, monkeypatch):
+    admin, manage = parent
+    (learner,) = profiles.list_profiles()
+    student = Browser(app)
+    base = student.login(learner.profile_id, "765432")
+
+    def fail_move(source, target):
+        raise OSError("publication failed")
+
+    for method, owner in [("rename", ""), ("replace", learner.profile_id)]:
+        with monkeypatch.context() as patch:
+            patch.setattr(Path, method, fail_move)
+            with pytest.raises(OSError, match="publication failed"):
+                admin.visit(manage, profile_id=owner, nickname="Changed", pin="432109")
+    with closing(sqlite3.connect(config.DATA_DIR / "family.db")) as db:
+        assert {row[0] for row in db.execute("SELECT owner FROM accounts")} == {
+            "parent",
+            learner.profile_id,
+        }
+    assert profiles.list_profiles() == [learner]
+    assert learner.nickname == "One"
+    student.visit(base + "/")
+    admin.visit(manage, 303, profile_id=learner.profile_id, nickname="Renamed", pin="")
+    assert "Renamed" in student.visit(base + "/")
+    student.login(learner.profile_id, "765432")
+
+
+def test_rejected_credential_commit_restores_filesystem(parent, monkeypatch):
+    admin, manage = parent
+    (learner,) = profiles.list_profiles()
+    connect = sqlite3.connect
+
+    def deny_commit(action, operation, *args):
+        if action == sqlite3.SQLITE_TRANSACTION and operation == "COMMIT":
+            return sqlite3.SQLITE_DENY
+        return sqlite3.SQLITE_OK
+
+    def guarded(path, *args, **kwargs):
+        db = connect(path, *args, **kwargs)
+        if path == config.DATA_DIR / "family.db":
+            db.set_authorizer(deny_commit)
+        return db
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sqlite3, "connect", guarded)
+        for owner in ("", learner.profile_id):
+            with pytest.raises(sqlite3.DatabaseError, match="not authorized"):
+                admin.visit(manage, profile_id=owner, nickname="Changed", pin="432109")
+    assert profiles.list_profiles() == [learner]
+    assert learner.nickname == "One"
+    admin.login(learner.profile_id, "765432")

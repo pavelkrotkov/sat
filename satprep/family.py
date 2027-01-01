@@ -212,7 +212,8 @@ def manage(
     if pin or not profile_id:
         _validate(pin)
     with _store() as db:
-        db.execute("BEGIN IMMEDIATE")
+        # Readers must clear before publication, not during the final commit.
+        db.execute("BEGIN EXCLUSIVE")
         change = (
             profiles.resolve_profile(profile_id).stage_rename(nickname)
             if profile_id

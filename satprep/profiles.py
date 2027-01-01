@@ -31,17 +31,21 @@ class Workspace:
     def nickname(self) -> str:
         return (self.root / "nickname").read_text(encoding="utf-8")
 
-    def rename(self, nickname: str) -> None:
-        with self.stage_rename(nickname):
-            pass
-
     @contextmanager
     def stage_rename(self, nickname: str):
+        previous = self.nickname
+        self.rename(nickname)
+        try:
+            yield self
+        except BaseException:
+            self.rename(previous)
+            raise
+
+    def rename(self, nickname: str) -> None:
         name = _nickname(nickname)
         temporary = self.root / f".nickname-{uuid4().hex}"
         try:
             temporary.write_text(name, encoding="utf-8")
-            yield self
             temporary.replace(self.root / "nickname")
         finally:
             temporary.unlink(missing_ok=True)
@@ -56,7 +60,7 @@ def _nickname(value: str) -> str:
 
 @contextmanager
 def stage_profile(nickname: str):
-    """Publish the initialized workspace only after enrollment succeeds."""
+    """Return a failed enrollment to staging for cleanup before releasing the access lock."""
     name = _nickname(nickname)
     registry = config.DATA_DIR / "profiles"
     registry.mkdir(parents=True, exist_ok=True)
@@ -68,8 +72,12 @@ def stage_profile(nickname: str):
             pass
         staging.rename(name)
         learner = Workspace(registry / uuid4().hex)
-        yield learner
         staging.root.rename(learner.root)
+        try:
+            yield learner
+        except BaseException:
+            learner.root.rename(staging.root)
+            raise
 
 
 def create_profile(nickname: str) -> Workspace:
