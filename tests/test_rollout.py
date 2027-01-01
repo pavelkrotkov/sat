@@ -91,11 +91,20 @@ def test_household_cutover_and_recovery(legacy, tmp_path, monkeypatch):
     assert "Fresh " not in previous
     assert "Fresh " in b.visit(new_report)
     b.visit(old_report, 403)
+    with db_context(old.db_path) as live:
+        checkpoint = analytics.full_dashboard(live)
     generation = backup(old.profile_id)
     before = new.db_path.read_bytes()
+    extra = a.visit(one + "/begin", 303, mode="targeted_drill", count=1)
+    answer(a, extra)
+    with db_context(old.db_path) as live:
+        changed = analytics.full_dashboard(live)
+        assert changed["corpus"]["attempts_total"] == checkpoint["corpus"]["attempts_total"] + 1
     old.rename("Changed")
     restore(old.profile_id, generation)
     assert old.nickname == "Returning"
+    with db_context(profiles.resolve_profile(old.profile_id).db_path) as reopened:
+        assert analytics.full_dashboard(reopened) == checkpoint
     assert new.db_path.read_bytes() == before
     a.app = b.app = server.create_app(household=True)
     a.visit(old_report, 403)

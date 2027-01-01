@@ -17,7 +17,8 @@ uv run pytest -q tests/test_rollout.py tests/test_profiles.py tests/test_adopt.p
 The rehearsal compares the full dashboard before and after adoption, provisions
 a clean learner, restarts the ASGI app with both sessions open, submits answers
 concurrently and completes the introduction. It checks private reports and a
-one-learner restore, including access revocation and the peer database bytes.
+one-learner restore. A later answer changes the adopted dashboard. Recovery
+reopens it at the backup baseline, revokes access and preserves peer database bytes.
 Deployment tests exercise the service command, shell guards and simulated
 SSH/rsync. Verify real unit settings, timers and network reachability separately
 on the approved host.
@@ -53,9 +54,49 @@ on the approved host.
    reports and images, confirm the other learner is unchanged and require
    a fresh login for the restored ID.
 
+## Install just the serving unit on a clean Linux host
+
+After local verification stop the test listener. Skip the single-user installer.
+Run the following from the serving checkout as its unprivileged owner, with
+`uv` on PATH. Use absolute paths containing only letters, digits, dots,
+underscores, slashes and hyphens. Keep the initial binding on loopback.
+The unit requires both writable directories to exist before it starts.
+
+```bash
+set -eu
+umask 077
+uv sync --frozen --extra bank
+mkdir -p data exports
+unit=$(mktemp "$PWD/data/satprep.service.XXXXXX")
+sed -e "s|__DIR__|$PWD|g" -e "s|__USER__|$(id -un)|g" \
+    -e "s|__UV__|$(command -v uv)|g" -e 's|__HOST__|127.0.0.1|g' \
+    -e 's|__PORT__|8765|g' -e '/^\[Service\]$/a Environment=SATPREP_FAMILY=1' \
+    deploy/satprep.service > "$unit"
+cat "$unit"
+```
+
+Review the paths, service account, household flag and command. Confirm there
+are no leftover placeholders. Install only this file on the clean host.
+
+```bash
+sudo install -m 0644 "$unit" /etc/systemd/system/satprep.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now satprep.service
+systemctl cat satprep.service
+systemctl is-active satprep.service
+systemctl list-timers --all satprep-backup.timer
+```
+
+The legacy backup service and timer should be absent. If previously installed,
+run `sudo systemctl disable --now satprep-backup.timer` and
+`sudo systemctl stop satprep-backup.service` before setup. Check that the
+picker opens locally and the legacy admin page returns 404. Use the reviewed
+unit with the approved private interface in place of loopback only after
+applying the network restrictions below.
+
 ## Cutover and jobs
 
-Stop the test listener. Only after checks pass, set
+For an existing service, stop the test listener. Only after checks pass, set
 `Environment=SATPREP_FAMILY=1` under `[Service]` in the serving unit override.
 Inspect the effective bind address and writable data path. Restrict the port
 to trusted devices before starting. Plain HTTP exposes PINs and cookies.

@@ -10,13 +10,18 @@ DB_PATH = DATA_DIR / "satprep.db"
 
 def legacy_disabled() -> bool:
     """Jobs and login shells need not inherit the serving unit's environment."""
-    registry = DATA_DIR / "profiles"
-    return (
+    if (
         os.getenv("SATPREP_FAMILY") == "1"
         or (DATA_DIR / "family.db").exists()
         or (DATA_DIR / "profile-backups").exists()
-        or (registry.exists() and any(registry.iterdir()))
-    )
+    ):
+        return True
+    try:
+        return any((DATA_DIR / "profiles").iterdir())
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
 
 
 # Raw sources (read-only; never modified by satprep)

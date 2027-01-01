@@ -46,6 +46,7 @@ def test_host_and_port_reach_uvicorn(uvicorn):
 
     app, kwargs = uvicorn.calls[0]
     assert app == "satprep.server:app"
+    assert kwargs["factory"] is True
     assert kwargs["host"] == "0.0.0.0"
     assert kwargs["port"] == 9000
     assert kwargs["reload"] is False

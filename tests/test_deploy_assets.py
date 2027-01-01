@@ -247,9 +247,12 @@ def test_rendered_service_requires_explicit_household_mode(tmp_path, monkeypatch
     import sys
     from unittest.mock import Mock
 
-    from satprep import cli, config
+    from test_family import Browser
+
+    from satprep import cli, config, server
 
     monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "satprep.db")
     (tmp_path / "family.db").touch()
     uvicorn = Mock()
     monkeypatch.setitem(sys.modules, "uvicorn", uvicorn)
@@ -261,8 +264,12 @@ def test_rendered_service_requires_explicit_household_mode(tmp_path, monkeypatch
     with pytest.raises(SystemExit):
         cli.main(args)
     uvicorn.run.assert_not_called()
+    with pytest.raises(RuntimeError, match="SATPREP_FAMILY"):
+        server.app()
     monkeypatch.setenv("SATPREP_FAMILY", "1")
     cli.main(args)
     uvicorn.run.assert_called_once_with(
-        "satprep.server:app", host="127.0.0.1", port=9876, reload=False
+        "satprep.server:app", factory=True, host="127.0.0.1", port=9876, reload=False
     )
+    assert "Parent PIN" in Browser(server.app()).visit("/")
+    assert not (tmp_path / "satprep.db").exists()

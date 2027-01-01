@@ -649,4 +649,5 @@ def create_app(*, household: bool):
     return app
 
 
-app = create_app(household=os.getenv("SATPREP_FAMILY") == "1")
+def app():
+    return create_app(household=os.getenv("SATPREP_FAMILY") == "1")

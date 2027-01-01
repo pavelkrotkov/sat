@@ -196,13 +196,15 @@ def test_hard_linked_database_rejected_for_both_learners(registry, monkeypatch):
             cli.main(["profile", "drill", workspace.profile_id])
 
 
-@pytest.mark.parametrize("marker", ["flag", "family.db", "profiles", "profile-backups"])
+@pytest.mark.parametrize(
+    "marker", ["flag", "family.db", "profiles", "incomplete", "profile-backups"]
+)
 def test_no_legacy_fallback_before_dispatch(registry, monkeypatch, marker):
     from satprep import reports, server
 
     if marker == "flag":
         monkeypatch.setenv("SATPREP_FAMILY", "1")
-    elif marker == "profiles":
+    elif marker == "incomplete":
         (registry / "profiles" / ("a" * 32)).mkdir(parents=True)
     else:
         (registry / marker).touch()

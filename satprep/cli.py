@@ -705,6 +705,7 @@ def cmd_serve(args) -> None:
         print(notice, file=sys.stderr)
     uvicorn.run(
         "satprep.server:app",
+        factory=True,
         host=host,
         port=args.port,
         reload=False,
