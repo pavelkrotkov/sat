@@ -6,7 +6,8 @@ from pathlib import Path
 
 from ..config import OFFICIAL_DOMAINS
 from ..corpus.questions import Question
-from .inventory import ready_questions
+from .composition import pools_for
+from .inventory import ready_questions, usable_questions
 
 PER_DOMAIN = 6
 
@@ -14,7 +15,7 @@ PER_DOMAIN = 6
 @dataclass(frozen=True)
 class Introduction:
     counts: dict[str, int]
-    practice_count: int
+    practice_available: bool
     question_ids: tuple[int, ...] = ()
 
     @property
@@ -34,16 +35,14 @@ def _select_domain(questions: list[Question], rng: random.Random) -> list[int]:
 
 def plan_introduction(conn, images: Path, *, seed: str | int | None = None) -> Introduction:
     domains: dict[str, list[Question]] = {domain: [] for domain in OFFICIAL_DOMAINS}
-    practice_count = 0
     for question in ready_questions(conn, images, "fresh_training"):
-        practice_count += 1
         if question.official_domain in domains:
             domains[question.official_domain].append(question)
 
     counts = {domain: len(items) for domain, items in domains.items()}
-    readiness = Introduction(counts, practice_count)
-    if readiness.shortages:
-        return readiness
+    if any(n < PER_DOMAIN for n in counts.values()):
+        available = usable_questions(conn, images, pools_for("targeted_drill"))
+        return Introduction(counts, any(available))
 
     rng = random.Random(seed)
     selected = [_select_domain(items, rng) for items in domains.values()]
@@ -51,4 +50,4 @@ def plan_introduction(conn, images: Path, *, seed: str | int | None = None) -> I
     ids = []
     for group in zip(*selected, strict=True):
         ids.extend(rng.sample(group, len(group)))
-    return Introduction(counts, practice_count, tuple(ids))
+    return Introduction(counts, True, tuple(ids))

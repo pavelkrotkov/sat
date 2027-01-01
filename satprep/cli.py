@@ -752,7 +752,7 @@ def cmd_introduction(args) -> None:
         return
     for domain, count in plan.shortages.items():
         print(f"{domain}: {count} available, {PER_DOMAIN} required")
-    if plan.practice_count:
+    if plan.practice_available:
         print(f"Ordinary practice is available: satprep profile drill {args.profile_id}")
     print(
         "Parents can add questions in the listed domains and rebuild the clean bank "

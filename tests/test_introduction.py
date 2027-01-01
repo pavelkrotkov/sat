@@ -53,7 +53,7 @@ def test_shortage_never_relaxes_eligibility_and_restored_image_unlocks_plan(db, 
     plan = plan_introduction(conn, tmp_path)
     assert plan.shortages == {domain: 5}
     assert not plan.question_ids
-    assert plan.practice_count == 24
+    assert plan.practice_available
     (tmp_path / "chart.png").write_bytes(b"synthetic")
     assert set(plan_introduction(conn, tmp_path).question_ids) == eligible
     assert not conn.execute("SELECT 1 FROM questions WHERE difficulty != ''").fetchone()
@@ -80,3 +80,18 @@ def test_preview_reports_shortages_and_only_offers_available_practice(
         assert f"{domain}: {count} available, 6 required" in output
     with db_context(workspace.db_path) as conn:
         assert not conn.execute("SELECT 1 FROM sessions").fetchone()
+
+
+def test_shortage_offers_ordinary_practice_with_only_review_items(db, tmp_path):
+    conn, _ = db
+    domain = config.OFFICIAL_DOMAINS[0]
+    item(conn, domain, "reserved", pool="protected_benchmark")
+    item(conn, domain, "missing", images=["missing.png"])
+    assert not plan_introduction(conn, tmp_path).practice_available
+    history = item(conn, domain, "history", pool="historical", source="bluebook_test")
+    assert plan_introduction(conn, tmp_path).practice_available
+    conn.execute("UPDATE questions SET active=0 WHERE id=?", (history,))
+    add_attempt(conn, item(conn, domain, "prior"), False, mode="targeted_drill")
+    plan = plan_introduction(conn, tmp_path)
+    assert plan.practice_available
+    assert plan.shortages[domain] == 0
