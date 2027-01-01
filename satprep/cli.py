@@ -20,7 +20,7 @@ from urllib.parse import quote
 
 from bs4 import BeautifulSoup
 
-from . import config, profiles
+from . import config, profiles, report_target
 from .analytics import full_dashboard
 from .corpus.archive import export_corpus, resolve_archive_path, restore_corpus
 from .corpus.audit import audit_bluebook, audit_passes
@@ -303,7 +303,7 @@ def cmd_explain(args) -> None:
     Pure read-only: no DB writes, no schema migrations. The rule-based
     path is always available; the optional LLM upgrade fires only when
     SAT_EXPLAIN_API_KEY is set."""
-    _DB_PATH = config.DB_PATH
+    _DB_PATH = report_target.database_path(args)
     if not _DB_PATH.exists():
         raise SystemExit(
             f"no database at {_DB_PATH}; run `satprep ingest` first "
@@ -398,7 +398,7 @@ def cmd_review_generate(args) -> None:
     """Generate a draft review for a question from its most recent
     wrong attempt, using the #36 pipeline. Read-only on the KB; writes
     the review draft into SQLite."""
-    with db_context() as conn:
+    with db_context(report_target.database_path(args)) as conn:
         ensure_review_schema(conn)
         qid = args.question_id
         row = conn.execute(
@@ -456,7 +456,7 @@ def cmd_review_generate(args) -> None:
                 "state": rev.state,
                 "mode": rev.generator,
                 "model": rev.model,
-                "tested_task": rev.tested_task,
+                **({} if args.profile else {"tested_task": rev.tested_task}),
                 "stale": rev.stale,
             },
             indent=2,
@@ -466,7 +466,7 @@ def cmd_review_generate(args) -> None:
 
 def cmd_review_show(args) -> None:
     """Show the full review body an operator needs before changing its state."""
-    with db_context() as conn:
+    with db_context(report_target.database_path(args)) as conn:
         ensure_review_schema(conn)
         try:
             rev = get_review(conn, args.id)
@@ -500,7 +500,7 @@ def cmd_review_show(args) -> None:
 
 
 def cmd_review_list(args) -> None:
-    with db_context() as conn:
+    with db_context(report_target.database_path(args)) as conn:
         ensure_review_schema(conn)
         # The queue surfaces reviews orphaned by corpus changes.
         include_stale = True if args.include_stale else not args.exclude_stale
@@ -514,7 +514,7 @@ def cmd_review_list(args) -> None:
                     "state": r.state,
                     "generator": r.generator,
                     "model": r.model,
-                    "tested_task": r.tested_task,
+                    **({} if args.profile else {"tested_task": r.tested_task}),
                     "stale": r.stale,
                     "updated_at": r.updated_at,
                 }
@@ -526,7 +526,7 @@ def cmd_review_list(args) -> None:
 
 
 def cmd_review_approve(args) -> None:
-    with db_context() as conn:
+    with db_context(report_target.database_path(args)) as conn:
         ensure_review_schema(conn)
         rev = transition(conn, args.id, APPROVED, reason=args.reason, actor="cli")
     print(
@@ -537,14 +537,14 @@ def cmd_review_approve(args) -> None:
 
 
 def cmd_review_reject(args) -> None:
-    with db_context() as conn:
+    with db_context(report_target.database_path(args)) as conn:
         ensure_review_schema(conn)
         rev = transition(conn, args.id, REJECTED, reason=args.reason, actor="cli")
     print(json.dumps({"review_id": rev.id, "state": rev.state}, indent=2))
 
 
 def cmd_review_edit(args) -> None:
-    with db_context() as conn:
+    with db_context(report_target.database_path(args)) as conn:
         ensure_review_schema(conn)
         rev = edit_review(
             conn,
@@ -555,23 +555,25 @@ def cmd_review_edit(args) -> None:
             actor="cli",
             reason=args.reason,
         )
-    print(
-        json.dumps(
-            {"review_id": rev.id, "state": rev.state, "exact_failure": rev.exact_failure}, indent=2
-        )
-    )
+    summary = {"review_id": rev.id, "state": rev.state}
+    if not args.profile:
+        summary["exact_failure"] = rev.exact_failure
+    print(json.dumps(summary, indent=2))
 
 
 def cmd_review_export(args) -> None:
-    vault = config.REPO_ROOT / "kb" / "wiki" / "reviews"
-    with db_context() as conn:
+    path = report_target.database_path(args)
+    vault = (
+        path.parent / "exports" if args.profile else config.REPO_ROOT / "kb" / "wiki" / "reviews"
+    )
+    with db_context(path) as conn:
         ensure_review_schema(conn)
         target = export_review(conn, args.id, vault_dir=vault, dry_run=args.dry_run)
     print(json.dumps({"path": str(target), "dry_run": args.dry_run}, indent=2))
 
 
 def cmd_review_delete(args) -> None:
-    with db_context() as conn:
+    with db_context(report_target.database_path(args)) as conn:
         ensure_review_schema(conn)
         # Tombstones retain who deleted a review and why.
         try:
@@ -583,7 +585,7 @@ def cmd_review_delete(args) -> None:
 
 def cmd_review_deletions(args) -> None:
     """Print audit tombstones for review deletions."""
-    with db_context() as conn:
+    with db_context(report_target.database_path(args)) as conn:
         ensure_review_schema(conn)
         rows = list_deletions(conn, question_id=args.question_id)
     print(json.dumps(rows, indent=2))
@@ -772,73 +774,8 @@ def cmd_profile(args) -> None:
         profiles.resolve_profile(args.profile_id).rename(args.nickname)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
-        prog="satprep", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    sub = p.add_subparsers(dest="cmd", required=True)
-
-    sp = sub.add_parser("ingest", help="rebuild corpus from raw sources (idempotent)")
-    sp.set_defaults(func=cmd_ingest)
-
-    sp = sub.add_parser(
-        "repair-bluebook",
-        help="reconcile historical Bluebook rows from snapshots (issue #49; idempotent)",
-    )
-    sp.set_defaults(func=cmd_repair_bluebook)
-
-    sp = sub.add_parser(
-        "audit-bluebook",
-        help="audit Bluebook history against acceptance gates (issue #49; read-only)",
-    )
-    sp.set_defaults(func=cmd_audit_bluebook)
-
-    sp = sub.add_parser("analyze", help="compute weakness profile")
-    sp.set_defaults(func=cmd_analyze)
-
-    _drill_options(sub.add_parser("drill", help="run a drill in the terminal"))
-    _profile_options(sub.add_parser("profile", help="manage or practice in isolated workspaces"))
-
-    sp = sub.add_parser("benchmark", help="protected fresh-question benchmark")
-    sp.add_argument("--count", type=int, default=8)
-    sp.add_argument("--seed", default=None)
-    sp.set_defaults(func=cmd_benchmark)
-
-    sp = sub.add_parser(
-        "fetch-qbank", help="ingest official College Board Educator Question Bank (public API)"
-    )
-    sp.add_argument("--hard-only", action="store_true", help="only import items CB marks Hard")
-    sp.add_argument("--domains", default="", help="comma list, e.g. INI,CAS (default all R&W)")
-    sp.add_argument("--limit", type=int, default=0, help="cap number fetched (0 = all)")
-    sp.add_argument("--sleep", type=float, default=0.25, help="politeness delay seconds")
-    sp.add_argument(
-        "--full-sweep",
-        action="store_true",
-        help="backfill visuals on ALL imageless bank rows, not just stems that name a figure/table",
-    )
-    sp.add_argument(
-        "--audit-visuals",
-        action="store_true",
-        help="run the visual backfill sweep read-only and report "
-        "what would change (issue #46 audit); no rows written",
-    )
-    sp.set_defaults(func=cmd_fetch_qbank)
-
-    sp = sub.add_parser("export", help="write the JSONL corpus archive")
-    sp.add_argument("--out", default=None)
-    sp.set_defaults(func=cmd_export)
-
-    sp = sub.add_parser("explain", help="KB-aware error explanation for a question")
-    sp.add_argument("--question-id", type=int, required=True, help="questions.id to explain")
-    sp.add_argument(
-        "--student-letter",
-        default=None,
-        help="override the student's chosen letter; defaults "
-        "to the most recent wrong attempt on this question",
-    )
-    sp.set_defaults(func=cmd_explain)
-
-    rv = sub.add_parser("review", help="manage student question reviews")
+def _review_options(rv: argparse.ArgumentParser) -> None:
+    report_target.add_profile_option(rv)
     rv_sub = rv.add_subparsers(dest="review_cmd", required=True)
 
     rsp = rv_sub.add_parser(
@@ -887,9 +824,7 @@ def build_parser() -> argparse.ArgumentParser:
     rsp.add_argument("--reason", default="")
     rsp.set_defaults(func=cmd_review_edit)
 
-    rsp = rv_sub.add_parser(
-        "export", help="write an approved review to the versioned Markdown vault (kb/wiki/reviews/)"
-    )
+    rsp = rv_sub.add_parser("export", help="write an approved review to Markdown")
     rsp.add_argument("--id", type=int, required=True)
     rsp.add_argument("--dry-run", action="store_true", help="print the target path without writing")
     rsp.set_defaults(func=cmd_review_export)
@@ -902,6 +837,80 @@ def build_parser() -> argparse.ArgumentParser:
     rsp = rv_sub.add_parser("deletions", help="list review-deletion tombstones (PR-44 audit log)")
     rsp.add_argument("--question-id", type=int, default=None, help="filter to a single question_id")
     rsp.set_defaults(func=cmd_review_deletions)
+
+
+def _fetch_options(sub) -> None:
+    sp = sub.add_parser(
+        "fetch-qbank", help="ingest official College Board Educator Question Bank (public API)"
+    )
+    sp.add_argument("--hard-only", action="store_true", help="only import items CB marks Hard")
+    sp.add_argument("--domains", default="", help="comma list, e.g. INI,CAS (default all R&W)")
+    sp.add_argument("--limit", type=int, default=0, help="cap number fetched (0 = all)")
+    sp.add_argument("--sleep", type=float, default=0.25, help="politeness delay seconds")
+    sp.add_argument(
+        "--full-sweep",
+        action="store_true",
+        help="backfill visuals on ALL imageless bank rows, not just stems that name a figure/table",
+    )
+    sp.add_argument(
+        "--audit-visuals",
+        action="store_true",
+        help="run the visual backfill sweep read-only and report "
+        "what would change (issue #46 audit); no rows written",
+    )
+    sp.set_defaults(func=cmd_fetch_qbank)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="satprep", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sp = sub.add_parser("ingest", help="rebuild corpus from raw sources (idempotent)")
+    sp.set_defaults(func=cmd_ingest)
+
+    sp = sub.add_parser(
+        "repair-bluebook",
+        help="reconcile historical Bluebook rows from snapshots (issue #49; idempotent)",
+    )
+    sp.set_defaults(func=cmd_repair_bluebook)
+
+    sp = sub.add_parser(
+        "audit-bluebook",
+        help="audit Bluebook history against acceptance gates (issue #49; read-only)",
+    )
+    sp.set_defaults(func=cmd_audit_bluebook)
+
+    sp = sub.add_parser("analyze", help="compute weakness profile")
+    sp.set_defaults(func=cmd_analyze)
+
+    _drill_options(sub.add_parser("drill", help="run a drill in the terminal"))
+    _profile_options(sub.add_parser("profile", help="manage or practice in isolated workspaces"))
+
+    sp = sub.add_parser("benchmark", help="protected fresh-question benchmark")
+    sp.add_argument("--count", type=int, default=8)
+    sp.add_argument("--seed", default=None)
+    sp.set_defaults(func=cmd_benchmark)
+
+    _fetch_options(sub)
+
+    sp = sub.add_parser("export", help="write the JSONL corpus archive")
+    sp.add_argument("--out", default=None)
+    sp.set_defaults(func=cmd_export)
+
+    sp = sub.add_parser("explain", help="KB-aware error explanation for a question")
+    sp.add_argument("--question-id", type=int, required=True, help="questions.id to explain")
+    sp.add_argument(
+        "--student-letter",
+        default=None,
+        help="override the student's chosen letter; defaults "
+        "to the most recent wrong attempt on this question",
+    )
+    report_target.add_profile_option(sp)
+    sp.set_defaults(func=cmd_explain)
+
+    _review_options(sub.add_parser("review", help="manage student question reviews"))
 
     sp = sub.add_parser("restore", help="rebuild questions from a JSONL archive")
     sp.add_argument("--file", default=None)

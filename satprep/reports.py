@@ -24,10 +24,11 @@ import uuid
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from . import report_target
 from .clock import utc_now
 from .config import REPO_ROOT
 from .db import connect, db_context
-from .profiles import database_owner
+from .profiles import ProfileError, database_owner
 from .report_coaching import render_report
 
 REPORTS_DIR = REPO_ROOT / "data" / "reports"
@@ -662,7 +663,12 @@ def _fail_generation(conn, acquired: dict, exc: Exception) -> None:
                SET status='failed', completed_at=?, error=?,
                    lease_expires_at=NULL, lease_token=NULL
                WHERE id=? AND status='running' AND lease_token=?""",
-            (utc_now(), _error_text(exc), acquired["run_id"], acquired["lease_token"]),
+            (
+                utc_now(),
+                type(exc).__name__ if database_owner(conn) else _error_text(exc),
+                acquired["run_id"],
+                acquired["lease_token"],
+            ),
         )
         conn.commit()
     except Exception:
@@ -853,17 +859,22 @@ def build_report(
 
 def cli_main(argv=None) -> int:
     parser = argparse.ArgumentParser(description="Generate an incremental SAT wrong-answer report")
-    parser.add_argument("--out", help="output filename under data/reports/")
+    report_target.add_profile_option(parser)
+    parser.add_argument("--out", help="output filename under reports/")
     # Retain the old switches so existing scripts fail neither at parse time
     # nor by creating a filesystem checkpoint. The database watermark is now
     # authoritative, so these options intentionally do not alter the scan.
     parser.add_argument("--days", type=int, default=None, help=argparse.SUPPRESS)
     parser.add_argument("--since", default=None, help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
-    with db_context() as conn:
-        result = run_report_generation(conn, out_name=args.out)
+    try:
+        path = report_target.database_path(args)
+        with db_context(path) as conn:
+            result = run_report_generation(conn, out_name=args.out)
+    except ProfileError as exc:
+        parser.error(str(exc))
     if result.status == COMPLETED:
-        print(f"wrote {result.report_path}")
+        print("Report generated." if args.profile else f"wrote {result.report_path}")
     else:
         print(result.message or result.error or result.status)
     return 0 if result.status in {COMPLETED, NO_OP, IN_PROGRESS} else 1
