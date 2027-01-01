@@ -22,6 +22,7 @@ from .profiles import (
     resolve_profile,
 )
 
+_FAMILY_GENERATION = re.compile(r"[0-9]{12}-[a-f0-9]{64}")
 _GENERATION = re.compile(r"[0-9]{12}-[0-9]+")
 _SQLITE_FILES = {"satprep.db", "satprep.db-wal", "satprep.db-shm", "satprep.db-journal"}
 
@@ -181,7 +182,7 @@ def _publish(root: Path, destination: Path) -> None:
         raise
 
 
-def restore(profile_id: str, generation: Path) -> None:
+def _stage(profile_id: str, generation: Path, directory: Path) -> Path:
     store = _store(profile_id)
     if (
         not _GENERATION.fullmatch(generation.name)
@@ -195,14 +196,168 @@ def restore(profile_id: str, generation: Path) -> None:
     expected = json.loads(manifest.read_text())
     if _inventory(source) != expected:
         raise ProfileError("Backup checksum mismatch.")
+    root = shutil.copytree(source, directory / profile_id)
+    count = int(generation.name.split("-")[1])
+    if _inventory(root) != expected or _verify(root, profile_id, expected) != count:
+        raise ProfileError("Restored files failed verification.")
+    return root
+
+
+def _family_store() -> Path:
+    store = config.DATA_DIR / "profile-backups" / "family"
+    if store.parent.is_symlink() or store.is_symlink():
+        raise ProfileError("Linked household store.")
+    return store
+
+
+def _check_accounts(db, owners: set[str]) -> None:
+    accounts = {row[0] for row in db.execute("SELECT owner FROM accounts")}
+    if "parent" not in accounts or accounts - {"parent"} - owners:
+        raise ProfileError("Check household credentials and learner selection.")
+    if db.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+        raise ProfileError("Household database integrity check failed.")
+
+
+def _family_digest(folder: Path) -> str:
+    entries = _inventory(folder)
+    return hashlib.sha256(json.dumps(entries, sort_keys=True).encode()).hexdigest()
+
+
+def backup_family(owners: set[str], keep: int = 30) -> Path:
+    family = config.DATA_DIR / "family.db"
+    if family.is_symlink() or family.stat().st_nlink != 1 or keep < 1:
+        raise ProfileError("Expected private household credentials and positive retention.")
+    store = _family_store()
+    store.mkdir(mode=0o700, parents=True, exist_ok=True)
+    previous = sorted(path for path in store.iterdir() if _FAMILY_GENERATION.fullmatch(path.name))
+    sequence = int(previous[-1].name.split("-")[0]) + 1 if previous else 1
+    with TemporaryDirectory(dir=store) as directory:
+        staged = Path(directory)
+        uri = family.absolute().as_uri() + "?mode=ro"
+        with (
+            closing(sqlite3.connect(uri, uri=True)) as source,
+            closing(sqlite3.connect(staged / "family.db")) as db,
+        ):
+            source.backup(db)
+            db.execute("PRAGMA journal_mode=DELETE")
+            _check_accounts(db, owners)
+            db.execute("DELETE FROM logins")
+            db.commit()
+            db.execute("VACUUM")
+        (staged / "owners.json").write_text(json.dumps(sorted(owners)))
+        published = staged.rename(store / f"{sequence:012d}-{_family_digest(staged)}")
+    for expired in previous[: max(0, len(previous) + 1 - keep)]:
+        shutil.rmtree(expired)
+    return published
+
+
+def _verify_family(generation: Path) -> set[str]:
+    if (
+        generation.absolute().parent != _family_store().absolute()
+        or not _FAMILY_GENERATION.fullmatch(generation.name)
+        or generation.is_symlink()
+        or _family_digest(generation) != generation.name.split("-")[1]
+    ):
+        raise ProfileError("Invalid household backup.")
+    return set(json.loads((generation / "owners.json").read_text()))
+
+
+def _transfer_source(profile_id: str, name: str) -> Path:
+    if profile_id == "family":
+        generation = _family_store() / name
+        _verify_family(generation)
+        return generation
+    generation = _store(profile_id) / name
+    source, manifest = generation / profile_id, generation / "manifest.json"
+    if (
+        not _GENERATION.fullmatch(name)
+        or generation.is_symlink()
+        or source.is_symlink()
+        or manifest.is_symlink()
+        or set(generation.iterdir()) != {source, manifest}
+        or _inventory(source) != json.loads(manifest.read_text())
+    ):
+        raise ProfileError("Invalid generation.")
+    return generation
+
+
+def _replica_target(profile_id: str, replica: Path) -> Path:
+    target = replica / profile_id
+    if (
+        not replica.is_absolute()
+        or replica.resolve() != replica
+        or replica.is_relative_to(config.DATA_DIR.resolve())
+        or replica.parent == Path("/")
+        or not replica.parent.is_mount()
+        or replica.stat().st_mode & 0o077
+        or target.is_symlink()
+    ):
+        raise ProfileError("Expected an independent private replica directory.")
+    return target
+
+
+def replicated(profile_id: str, name: str, replica: Path) -> bool:
+    source = _transfer_source(profile_id, name)
+    destination = _replica_target(profile_id, replica) / name
+    return (
+        destination.is_dir()
+        and not destination.is_symlink()
+        and _inventory(source) == _inventory(destination)
+    )
+
+
+def transfer(profile_id: str, name: str, replica: Path) -> None:
+    generation = _transfer_source(profile_id, name)
+    target = _replica_target(profile_id, replica)
+    target.mkdir(mode=0o700, exist_ok=True)
+    with TemporaryDirectory(dir=target) as directory:
+        expected = _inventory(generation)
+        staged = shutil.copytree(generation, Path(directory) / name)
+        if _inventory(staged) != expected:
+            raise ProfileError("Transfer verification failed.")
+        destination = target / name
+        if destination.exists():
+            if destination.is_symlink() or _inventory(destination) != _inventory(staged):
+                raise ProfileError("Conflicting replica generation.")
+            return
+        staged.rename(destination)
+
+
+def restore(profile_id: str, generation: Path) -> None:
     registry = config.DATA_DIR / "profiles"
-    registry.mkdir(parents=True, exist_ok=True)
-    with TemporaryDirectory(dir=registry) as directory:
-        root = shutil.copytree(source, Path(directory) / profile_id)
-        count = int(generation.name.split("-")[1])
-        if _inventory(root) != expected or _verify(root, profile_id, expected) != count:
-            raise ProfileError("Restored files failed verification.")
+    with TemporaryDirectory(dir=config.DATA_DIR) as directory:
+        root = _stage(profile_id, generation, Path(directory))
+        registry.mkdir(mode=0o700, exist_ok=True)
         _publish(root, registry / profile_id)
+
+
+def restore_registry(generations: list[Path], credentials: Path) -> None:
+    """Recover offline, publishing the whole verified set into an absent registry."""
+    registry = config.DATA_DIR / "profiles"
+    if registry.exists() or registry.is_symlink():
+        raise ProfileError("Recover only into an absent registry.")
+    owners = {path.parent.name for path in generations}
+    family = config.DATA_DIR / "family.db"
+    if any(config.DATA_DIR.glob("family.db*")) or (config.DATA_DIR / "access").exists():
+        raise ProfileError("Recover into a clean household directory.")
+    if not owners or owners != _verify_family(credentials) or len(owners) != len(generations):
+        raise ProfileError("Select one generation per learner.")
+    with TemporaryDirectory(dir=config.DATA_DIR) as directory:
+        staged = Path(directory)
+        for generation in generations:
+            _stage(generation.parent.name, generation, staged)
+        database = staged / "family.db"
+        shutil.copyfile(credentials / "family.db", database)
+        database.chmod(0o600)
+        with closing(sqlite3.connect(database)) as db, db:
+            _check_accounts(db, owners)
+            db.execute("DELETE FROM logins")
+        database.rename(family)
+        try:
+            staged.rename(registry)
+        except OSError:
+            family.rename(database)
+            raise
 
 
 def main(argv=None) -> None:
@@ -218,12 +373,19 @@ def main(argv=None) -> None:
     recover = commands.add_parser("restore", help="Stop all profile services before restoring.")
     recover.add_argument("profile_id")
     recover.add_argument("generation", type=Path)
+    rebuild = commands.add_parser(
+        "restore-registry", help="Offline only. Recover into a clean installation."
+    )
+    rebuild.add_argument("credentials", type=Path)
+    rebuild.add_argument("generations", type=Path, nargs="+")
     args = parser.parse_args(argv)
     try:
         if args.command == "enroll":
             enroll(args.profile_id, args.database, args.expected_attempts)
         elif args.command == "backup":
             print(backup(args.profile_id, args.keep))
+        elif args.command == "restore-registry":
+            restore_registry(args.generations, args.credentials)
         else:
             restore(args.profile_id, args.generation)
     except (OSError, sqlite3.Error, ValueError) as error:

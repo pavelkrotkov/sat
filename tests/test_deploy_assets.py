@@ -28,6 +28,8 @@ def test_the_expected_assets_are_present():
         "satprep.service",
         "satprep-backup.service",
         "satprep-backup.timer",
+        "satprep-household.service",
+        "satprep-household.timer",
     }
 
 

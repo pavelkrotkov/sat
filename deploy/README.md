@@ -1,7 +1,10 @@
 # Serving satprep on a home-network box
 
-For households, follow the [rollout checklist](../docs/rollout.md). The seed,
-installer, nightly backup and restore below are single-user procedures.
+For households, follow the [rollout checklist](../docs/rollout.md) through
+local verification, then use `sudo deploy/install.sh --household` for the
+listener and daily timer. Check [job status, transfers and retries](../docs/rollout.md#nightly-maintenance)
+and rehearse [household recovery](../docs/profile-backup.md#household-recovery).
+The seed, default installer, backup and restore below are single-user procedures.
 
 Runbook for an always-on Linux machine on a trusted local network. The serving
 box owns `data/satprep.db`; do not maintain a second writable copy because
@@ -71,6 +74,14 @@ Only after a successful copy and source check does the server switch
 `current` to the new batch and run ingest and analysis. Repeat after an
 interruption. Incomplete and older batch directories stay local and consume
 space, including in backups. No database is transferred.
+
+Track disk usage before each large sync. Stop sync, maintenance and writers
+before reviewing old batches. Verify the source owner and `current`, and
+retain the active and previous known-good batches. Only after confirming a
+verified off-host backup and no transfer in progress, remove explicitly
+identified obsolete or interrupted batches under that ID. Never remove the
+owner marker, current pointer, active directory or private question images.
+If the pointer or owner is uncertain, preserve the batches for inspection.
 
 Choose one layout per learner in `data/profiles/<id>/imports/bluebook/`.
 Local maintenance reads the marked source directly from this directory.
