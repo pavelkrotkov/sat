@@ -184,6 +184,9 @@ def test_question_is_distinct_from_parsed_question():
     [
         "According to the graph",
         "Based on the graph",
+        "The table shows",
+        "What does the graph show",
+        "Data presented in the graph",
         "As shown in the table",
         "Which describes the tables",
     ],

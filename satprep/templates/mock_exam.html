@@ -1,0 +1,59 @@
+{% extends "base.html" %}
+{% block title %}Reading and Writing mock exam · satprep{% endblock %}
+{% block content %}
+{% set total = items|length %}
+{% set base = prefix ~ '/mock/' ~ sid %}
+<h1>Reading and Writing mock exam</h1>
+{% if done %}
+<h2>{{ 'Time expired' if expired else 'Submitted' }} · {{ score }} of {{ total }} correct</h2>
+<p>{{ total - answered }} unanswered. Each blank counts as a miss.</p>
+{% else %}
+<p class="drill-meta"><strong>Time left <span id="mock-clock" data-remaining-ms="{{ remaining_ms }}" data-results="{{ base }}/{{ total }}">{{ '%d:%02d'|format(seconds // 60, seconds % 60) }}</span></strong>
+<span>{{ answered }} of {{ total }} answered</span></p>
+<noscript>The timer updates when you change pages. The deadline still applies.</noscript>
+{% endif %}
+{% if idx < total %}
+<h2>Question {{ idx + 1 }} of {{ total }}{% if items[idx].flag %} · Flagged{% endif %}</h2>
+{% if done %}
+<p>{{ 'Unanswered' if not ctx.chosen_letter else ('Correct' if ctx.chosen_letter == ctx.key_letter else 'Incorrect') }} · Correct answer <b>{{ ctx.key_letter }}</b></p>
+{% include '_question_context.html' %}
+<h3>Explanation</h3>
+<p>{{ rationale or 'No explanation stored for this question.' }}</p>
+<a class="btn" href="{{ base }}/{{ idx + 1 }}">{{ 'Next question' if idx + 1 < total else 'Results' }}</a>
+{% else %}
+<form id="mock-answer" method="post" action="{{ base }}/{{ idx }}">
+<input type="hidden" name="revision" value="{{ items[idx].revision }}">
+<label><input type="checkbox" name="flag" value="true" {% if items[idx].flag %}checked{% endif %}> Flag for review</label>
+{% include '_question_context.html' %}
+<label><input type="radio" name="letter" value=""> Leave blank</label>
+<p class="muted">Use any button below to save your answer and flag. You can change both until submission.</p>
+<button class="btn" name="target" value="{{ idx + 1 }}">{{ 'Next' if idx + 1 < total else 'Check answers' }}</button>
+{% if idx %}<button class="btn ghost" name="target" value="{{ idx - 1 }}">Previous</button>{% endif %}
+{% if idx + 1 < total %}<button class="btn ghost" name="target" value="{{ total }}">Check answers</button>{% endif %}
+<button class="btn ghost" name="target" value="{{ idx }}">Save here</button>
+</form>
+{% endif %}
+{% elif not done %}
+<h2>Ready to submit?</h2>
+<p><strong>{{ total - answered }} unanswered</strong> · {{ items|selectattr('flag')|list|length }} flagged.
+Blanks count as misses. You cannot change answers after submitting.</p>
+<form method="post" action="{{ base }}/submit">
+<input type="hidden" name="revision" value="{{ revision }}">
+<button class="btn" name="confirm" value="true">Confirm submission</button>
+</form>
+{% endif %}
+<h2>{{ 'Review' if done else 'Go to question' }}</h2>
+<p>★ Flagged · — Blank{% if done %} · ✓ Correct · ✗ Missed{% endif %}</p>
+<div style="display:flex;flex-wrap:wrap;gap:.5rem">
+{% for i in items %}
+{% set label = loop.index ~ ' · ' ~ (i.letter or '—') ~ (' ★' if i.flag else '') %}
+{% if done %}{% set label = label ~ (' ✓' if i.letter == i.key else ' ✗') %}{% endif %}
+{% if done or idx == total %}
+<a class="btn ghost" href="{{ base }}/{{ loop.index0 }}">{{ label }}</a>
+{% else %}
+<button class="btn ghost" form="mock-answer" name="target" value="{{ loop.index0 }}">{{ label }}</button>
+{% endif %}
+{% endfor %}
+</div>
+{% if done and idx < total %}<p><a href="{{ base }}/{{ total }}">Back to results</a></p>{% endif %}
+{% endblock %}

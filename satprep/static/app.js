@@ -13,6 +13,32 @@
 (function () {
   "use strict";
 
+  var mockClock = document.getElementById("mock-clock");
+  if (mockClock) startCountdown(mockClock);
+
+  function startCountdown(clock) {
+    // The server sampled the clock between requestStart and responseStart.
+    // Display the lower bound, but wait for the upper bound before fetching results.
+    var navigation = performance.getEntriesByType("navigation")[0];
+    var remaining = Number(clock.dataset.remainingMs);
+    var origin = Date.now() - performance.now();
+    var deadline = navigation ? origin + navigation.requestStart + remaining : Date.now() + remaining;
+    var resultsAt = navigation ? origin + navigation.responseStart + remaining : deadline;
+    function tick() {
+      var now = Date.now();
+      var seconds = Math.max(0, Math.ceil((deadline - now) / 1000));
+      clock.textContent = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+      if (now >= resultsAt) {
+        clearInterval(timer);
+        window.removeEventListener("pageshow", tick);
+        window.location.replace(clock.dataset.results);
+      }
+    }
+    var timer = setInterval(tick, 1000);
+    window.addEventListener("pageshow", tick);
+    tick();
+  }
+
   var form = document.getElementById("answer-form");
   if (form) enhanceQuestion(form);
 

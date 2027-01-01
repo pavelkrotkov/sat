@@ -9,7 +9,7 @@ from ..clock import now_local
 from ..config import OFFICIAL_DOMAINS
 from ..ids import opaque_id
 from .composition import pools_for
-from .inventory import usable_questions
+from .inventory import graded_mock_ids, usable_questions
 from .progress import open_session, reserved_intro_ids
 from .sampler import persist_session
 from .spacing import is_due
@@ -92,6 +92,8 @@ def due_reviews(conn, now):
 def plan_foundation(conn, images: Path, *, seed=None, now=None) -> list[int]:
     support, stretch = _progression(conn)
     attempts = dict(conn.execute("SELECT question_id, COUNT(*) FROM attempts GROUP BY question_id"))
+    for qid in graded_mock_ids(conn):
+        attempts.setdefault(qid, 1)
     easy, medium, hard, unknown = [], [], [], []
     domains = {}
     for q in available(conn, images):

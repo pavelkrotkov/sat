@@ -264,8 +264,9 @@ def _svg_bytes(path: Path) -> bytes:
     namespace = b' xmlns="http://www.w3.org/2000/svg"'
     prefix, root, body = raw.partition(b"<svg ")
     start, sep, rest = body.partition(b">")
-    if root and (root + start).count(namespace) == 2:
-        raw = prefix + (root + start).replace(namespace, b"", 1) + sep + rest
+    duplicates = (root + start).count(namespace) - 1
+    if root and duplicates > 0:
+        raw = prefix + (root + start).replace(namespace, b"", duplicates) + sep + rest
 
     def numeric(match):
         if match[1] is None:

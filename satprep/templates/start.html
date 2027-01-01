@@ -17,6 +17,22 @@
   <p>Add easy or medium questions to the practice bank and refresh it to start foundation practice.</p>
   {% endif %}
 </section>
+{% if learner %}
+<section class="next-up stack">
+  <h2>Reading and Writing mock exam</h2>
+  <p>27 questions · 32 minutes. The clock keeps running if you leave. Skip, flag and edit answers until you submit or time runs out. Feedback comes at the end.</p>
+  {% if mocks and mocks[0].score is none %}
+  <a class="btn" href="{{ prefix }}/mock/{{ mocks[0].id }}/{{ mocks[0].position }}">Resume mock exam or see results</a>
+  {% else %}
+  <form method="post" action="{{ prefix }}/mock/begin">
+    <button class="btn" type="submit">Start mock exam</button>
+  </form>
+  {% endif %}
+  {% for exam in mocks if exam.score is not none %}
+  <a href="{{ prefix }}/mock/{{ exam.id }}/{{ exam.total }}">Review mock exam · {{ exam.deadline[:10] }} · {{ exam.score }}/{{ exam.total }}</a>
+  {% endfor %}
+</section>
+{% endif %}
 <h2>Timed drills</h2>
 <p>Each question has its own stopwatch. You’ll see feedback after each answer, including in Hard Mixed.</p>
 <form method="post" action="{{ prefix }}/begin">

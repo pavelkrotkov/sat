@@ -18,6 +18,7 @@ from ..corpus.tags import tags_by_question
 from ..ids import session_id
 from .candidates import Candidate, row_field
 from .composition import MODE_COMPOSITIONS, compose, eligible_for, pools_for
+from .inventory import reserved_mock_ids
 from .progress import open_question_ids
 from .weakness import cached_profile, compute_weakness
 
@@ -34,7 +35,7 @@ def _load_candidates(conn, include_pools: tuple[str, ...]) -> list[Candidate]:
     ):
         hist_map[r["question_id"]] = r["c"]
     out = []
-    reserved = open_question_ids(conn, untimed_only=True)
+    reserved = open_question_ids(conn, untimed_only=True) | reserved_mock_ids(conn)
     for question in questions:
         if question.id in reserved:
             continue

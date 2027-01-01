@@ -9,6 +9,7 @@ from .analytics import domain_evidence
 from .corpus.questions import Question
 from .training import foundation, onboarding
 from .training.introduction import PER_DOMAIN
+from .training.inventory import graded_mock_ids
 from .training.progress import open_question_ids, open_session, session_progress
 
 
@@ -80,6 +81,7 @@ def _adaptive(conn, images, now):
     reserved = open_question_ids(conn)
     bank = {q.id: q for q in foundation.available(conn, images) if q.id not in reserved}
     latest = _recent_answers(conn, bank)
+    exposed = latest.keys() | graded_mock_ids(conn)
     due = [qid for qid in foundation.due_reviews(conn, now) if qid in bank]
     focus, reason = _focus(bank, latest, due)
     ids = sorted(bank)
@@ -87,7 +89,7 @@ def _adaptive(conn, images, now):
     ids.sort(
         key=lambda qid: (
             focus not in (bank[qid].official_domain, bank[qid].official_skill),
-            qid in latest,
+            qid in exposed,
         )
     )
     selected = list(dict.fromkeys(due[:2] + ids))[:PER_DOMAIN]

@@ -5,7 +5,7 @@ import random
 from .. import ALGO_VERSION
 from ..ids import opaque_id
 from .introduction import PER_DOMAIN, plan_introduction
-from .inventory import usable_questions
+from .inventory import graded_mock_ids, usable_questions
 from .progress import open_question_ids
 from .sampler import persist_session
 
@@ -79,6 +79,7 @@ def practice_plan(conn, workspace, sid, evidence):
         and (not focus or q.official_domain == focus)
     ]
     attempted = {r[0] for r in conn.execute("SELECT DISTINCT question_id FROM attempts")}
+    attempted.update(graded_mock_ids(conn))
     candidates.sort(key=lambda q: q.id)
     random.Random(sid).shuffle(candidates)
     candidates.sort(key=lambda q: q.id in attempted)

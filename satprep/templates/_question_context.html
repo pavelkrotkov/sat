@@ -29,7 +29,7 @@
   {% if ctx.selectable %}
     <div class="choices">
     {% for c in ctx.choices %}
-      <label class="choice"><input type="radio" name="letter" value="{{ c.letter }}" required>
+      <label class="choice"><input type="radio" name="letter" value="{{ c.letter }}"{% if not ctx.optional %} required{% endif %}{% if c.letter == ctx.chosen_letter %} checked{% endif %}>
         <span class="letter">{{ c.letter }}.</span> <span class="text">{{ c.text }}</span></label>
     {% endfor %}
     </div>
