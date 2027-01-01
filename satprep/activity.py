@@ -5,7 +5,8 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timedelta
 
 from . import analytics, clock, profiles, reports
-from .training import onboarding
+from .training import foundation, onboarding
+from .training.introduction import plan_introduction
 from .training.progress import open_session
 from .training.spacing import is_due
 
@@ -100,25 +101,45 @@ def _trends(db):
         }
 
 
+def _suggestion(profile, db, intro_plan, review_first):
+    images = profile.root / "images"
+    if open_session(db, "introduction"):
+        return "Resume the untimed introduction."
+    if onboarding.can_start(db, profile):
+        if plan_introduction(db, images).question_ids:
+            return "Start with the untimed introduction."
+        return "Add fresh questions in the missing domains and refresh the practice bank."
+    if open_session(db, "foundation"):
+        return "Resume foundation practice."
+    if intro_plan and intro_plan["questions"]:
+        focus = intro_plan["focus"] or "a mix of domains"
+        return f"Open the introduction results and start timed practice on {focus}."
+    if not foundation.plan_foundation(db, images):
+        return "Add easy or medium questions and refresh the practice bank for foundation practice."
+    if review_first:
+        return "Review the questions due now."
+    return foundation.recommendation(db)
+
+
 def detail(profile, db):
     intro = db.execute(
         "SELECT id FROM sessions WHERE mode='introduction' AND status='completed'"
     ).fetchone()
     domains = analytics.domain_evidence(db, exclude_intro=True)
     introduction = analytics.domain_evidence(db, intro[0]) if intro else []
+    intro_plan = None
+    if intro and introduction and not domains:
+        intro_plan = onboarding.practice_plan(db, profile, intro[0], introduction)
+    reviews = _reviews_due(db, clock.now_local())
     return {
         "profile": profile,
-        "focus": onboarding.practice_focus(domains or introduction)
-        if domains or introduction
-        else None,
-        "reviews": _reviews_due(db, clock.now_local()),
+        "suggestion": _suggestion(profile, db, intro_plan, review_first=reviews and not domains),
+        "reviews": reviews,
         "imported": db.execute("SELECT count(*) FROM attempts WHERE mode='historical'").fetchone()[
             0
         ],
         "trends": list(_trends(db)),
         "intro": introduction,
         "domains": domains,
-        "can_start": onboarding.can_start(db, profile),
-        "resume": open_session(db, "introduction"),
         "report": reports.report_meta(db),
     }

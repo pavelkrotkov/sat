@@ -15,6 +15,7 @@ from urllib.parse import urlencode
 import pytest
 from bs4 import BeautifulSoup
 from conftest import add_attempt, add_question
+from test_introduction import item
 
 from satprep import clock, config, explanations, family, profiles, reports, server
 from satprep.db import db_context
@@ -764,7 +765,9 @@ def test_parent_detail_new_and_imported_only(parent):
     browser, manage = parent
     (profile,) = profiles.list_profiles()
     path = manage + "/overview/" + profile.profile_id
-    assert "Start with the untimed introduction" in browser.visit(path)
+    page = browser.visit(path)
+    assert "Start with the untimed introduction" not in page
+    assert "Add fresh questions" in page
     with db_context(profile.db_path) as db:
         qid = add_question(db, pool="historical")
         add_attempt(db, qid, False)
@@ -800,3 +803,32 @@ def test_parent_detail_does_not_hide_query_errors(parent):
         db.execute("ALTER TABLE sessions RENAME TO obsolete_sessions")
     with pytest.raises(sqlite3.OperationalError, match="no such table: sessions"):
         browser.visit(manage + "/overview/" + profile.profile_id)
+
+
+def test_parent_suggestion_checks_available_questions(app, parent):
+    browser, manage = parent
+    (profile,) = profiles.list_profiles()
+    path = manage + "/overview/" + profile.profile_id
+    with db_context(profile.db_path) as db:
+        for domain in config.OFFICIAL_DOMAINS:
+            for n in range(6):
+                item(db, domain, n, difficulty="easy")
+    before = profile.db_path.read_bytes()
+    assert "Start with the untimed introduction" in browser.visit(path)
+    assert profile.db_path.read_bytes() == before
+    student = Browser(app)
+    base = student.login(profile.profile_id, "765432")
+    student.visit(base + "/introduction", 303, action="skip")
+    with db_context(profile.db_path) as db:
+        db.execute("""INSERT INTO sessions(id,mode,created_at,seed,algo_version,status)
+                      VALUES ('drill','foundation','2026-03-01','seed','v1','completed')""")
+        for row in db.execute(
+            "SELECT id FROM questions WHERE official_domain=?", (config.OFFICIAL_DOMAINS[0],)
+        ):
+            add_attempt(db, row[0], False, mode="foundation", session_id="drill")
+    suggestion = f"Keep practicing foundations in {config.OFFICIAL_DOMAINS[0]}"
+    assert suggestion in student.visit(base + "/start")
+    assert suggestion in browser.visit(path)
+    with db_context(profile.db_path) as db:
+        db.execute("UPDATE questions SET active=0")
+    assert "Add easy or medium questions" in browser.visit(path)

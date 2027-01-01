@@ -16,17 +16,7 @@
 <h1>{{ identity(profile) }} · Progress</h1>
 <p>Reviews due now · {{ reviews }}</p>
 <h2>Next practice</h2>
-{% if resume %}
-<p>Resume the untimed introduction.</p>
-{% elif can_start %}
-<p>Start with the untimed introduction.</p>
-{% elif reviews %}
-<p>Review the questions due now.</p>
-{% elif focus %}
-<p>Try a short drill on {{ focus }}. This suggestion prioritizes missed questions, then unsure correct answers.</p>
-{% else %}
-<p>Try a mixed drill across domains.</p>
-{% endif %}
+<p>{{ suggestion }}</p>
 <h2>Practice trends</h2>
 {% if trends %}
 <p>The previous average uses this learner’s last five completed sessions in the same mode, or fewer if available. Each session counts equally.</p>
