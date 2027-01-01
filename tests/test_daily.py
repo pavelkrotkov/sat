@@ -1,5 +1,6 @@
 from datetime import timedelta
 
+import pytest
 from bs4 import BeautifulSoup
 from conftest import add_attempt
 from test_family import Browser
@@ -8,7 +9,9 @@ from test_introduction import item
 from test_onboarding import prepare
 
 from satprep import clock, config, profiles
+from satprep.corpus.questions import load
 from satprep.db import db_context
+from satprep.training.onboarding import start_practice
 from satprep.training.progress import session_progress
 from satprep.training.sessions import submit_answer
 from satprep.training.spacing import update_after_attempt
@@ -116,3 +119,44 @@ def test_same_bank_separate_reviews_focus_and_resume_after_sign_out(app, parent)
         assert (
             browser.visit(today.a["href"], 303) == f"{base}/question/{sessions[one.profile_id]}/1"
         )
+
+
+@pytest.mark.parametrize("intro", [True, False])
+def test_daily_excludes_an_open_timed_drill_even_when_the_bank_is_short(app, parent, intro):
+    learner, browser, base = prepare(app)
+    with db_context(learner.db_path) as conn:
+        ids = [r[0] for r in conn.execute("SELECT id FROM questions WHERE pool='fresh_training'")]
+    if intro:
+        sid = browser.visit(base + "/introduction", 303, action="start").split("/")[-1]
+        with db_context(learner.db_path) as conn:
+            for qid in session_progress(conn, sid).ids:
+                submit_answer(conn, sid, qid, "A", 3, 0)
+    else:
+        browser.visit(base + "/introduction", 303, action="skip")
+    with db_context(learner.db_path) as conn:
+        start_practice(conn, [load(conn, qid) for qid in ids[:-1]])
+    today = card(browser, base)
+    assert "1 question · about 2 minutes" in today.text
+    assert ("introduction" in today.text) == intro
+    sid = browser.visit(today.form["action"], 303, action="start").split("/")[-2]
+    with db_context(learner.db_path) as conn:
+        assert session_progress(conn, sid).ids == ids[-1:]
+
+
+def test_custom_foundation_neither_completes_nor_replaces_the_daily_set(app, parent):
+    learner, browser, base = prepare(app)
+    browser.visit(base + "/introduction", 303, action="skip")
+
+    def finish(sid):
+        with db_context(learner.db_path) as conn:
+            for qid in session_progress(conn, sid).ids:
+                submit_answer(conn, sid, qid, "A", 3, 0)
+
+    finish(browser.visit(base + "/begin", 303, mode="foundation").split("/")[-1])
+    action = card(browser, base).form["action"]
+    daily = browser.visit(action, 303, action="start").split("/")[-2]
+    finish(daily)
+    finish(browser.visit(base + "/begin", 303, mode="foundation").split("/")[-1])
+    results = f"{base}/results/{daily}"
+    assert card(browser, base).a["href"] == results
+    assert browser.visit(action, 303, action="start") == results

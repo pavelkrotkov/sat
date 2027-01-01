@@ -4,12 +4,12 @@ import random
 from dataclasses import dataclass
 from datetime import datetime
 
-from .. import clock
-from ..analytics import domain_evidence
-from ..corpus.questions import Question
-from . import foundation, onboarding
-from .introduction import PER_DOMAIN
-from .progress import open_session, session_progress
+from . import clock
+from .analytics import domain_evidence
+from .corpus.questions import Question
+from .training import foundation, onboarding
+from .training.introduction import PER_DOMAIN
+from .training.progress import open_question_ids, open_session, session_progress
 
 
 @dataclass(frozen=True)
@@ -77,7 +77,8 @@ def _focus(bank, latest, due):
 
 
 def _adaptive(conn, images, now):
-    bank = {q.id: q for q in foundation.available(conn, images)}
+    reserved = open_question_ids(conn)
+    bank = {q.id: q for q in foundation.available(conn, images) if q.id not in reserved}
     latest = _recent_answers(conn, bank)
     due = [qid for qid in foundation.due_reviews(conn, now) if qid in bank]
     focus, reason = _focus(bank, latest, due)
@@ -107,6 +108,7 @@ def recommendation(conn, workspace, images):
     last = conn.execute("""
         SELECT s.id, a.attempted_at FROM attempts a JOIN sessions s ON s.id=a.session_id
         WHERE s.mode='foundation' AND s.status='completed' AND a.mode='foundation'
+          AND json_extract(s.plan_json, '$[0].daily')=1
         ORDER BY julianday(a.attempted_at) DESC, a.id DESC LIMIT 1
     """).fetchone()
     if last and datetime.fromisoformat(last[1]).astimezone().date() == now.date():

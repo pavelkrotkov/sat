@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import config, family
+from . import config, daily, family
 from . import reports as reports_mod
 from .analytics import (
     corpus_summary,
@@ -27,7 +27,7 @@ from .config import REASONING_TAGS
 from .corpus.questions import load as load_question
 from .corpus.tags import all_tags_with_origin, set_manual, suppress
 from .db import db_context
-from .training import daily, foundation, onboarding
+from .training import foundation, onboarding
 from .training.introduction import PER_DOMAIN, plan_introduction
 from .training.progress import open_session, session_progress
 from .training.sessions import (
@@ -127,7 +127,7 @@ def begin_daily(request: Request, conn=Conn):
     if workspace:
         for q in questions:
             _require_visible(workspace, q.images, q.visuals)
-    sid = onboarding.start_practice(conn, questions, mode="foundation")
+    sid = onboarding.start_practice(conn, questions, daily=True)
     _commit(conn)
     return RedirectResponse(f"/question/{sid}/0", status_code=303)
 

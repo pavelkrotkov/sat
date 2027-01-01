@@ -23,6 +23,15 @@ def open_session(conn, mode):
     return row[0] if row else None
 
 
+def open_question_ids(conn):
+    rows = conn.execute("""
+        SELECT DISTINCT json_extract(item.value, '$.question_id')
+        FROM sessions s, json_each(s.plan_json) item
+        WHERE s.status='open'
+    """)
+    return {row[0] for row in rows}
+
+
 def reserved_intro_ids(conn):
     sid = open_session(conn, "introduction")
     intro = session_progress(conn, sid) if sid else None
