@@ -646,6 +646,7 @@ def explain_error(
     rationale: str = "",
     question_fingerprint: str = "",
     conn: Any | None = None,
+    allow_llm: bool = True,
 ) -> Explanation:
     """Classify a student's wrong SAT R&W answer and return a structured
     explanation. Never mutates `data/satprep.db`. Safe to call with no
@@ -691,7 +692,7 @@ def explain_error(
     if not error_taxonomy:
         return dataclasses.replace(base, mode="abstained", confidence="low", model="")
     # 4. Optional LLM upgrade.
-    cfg = _llm_configured()
+    cfg = _llm_configured() if allow_llm else None
     if cfg is None:
         return base
     endpoint, model, api_key = cfg
