@@ -13,7 +13,14 @@ from uuid import uuid4
 
 from . import config
 from .db import SCHEMA_VERSION
-from .profiles import PRIVATE_DIRS, ProfileError, Workspace, check_assets, resolve_profile
+from .profiles import (
+    PRIVATE_DIRS,
+    ProfileError,
+    Workspace,
+    bind_owner,
+    check_assets,
+    resolve_profile,
+)
 
 _GENERATION = re.compile(r"[0-9]{12}-[0-9]+")
 _SQLITE_FILES = {"satprep.db", "satprep.db-wal", "satprep.db-shm", "satprep.db-journal"}
@@ -55,33 +62,59 @@ def _inventory(root: Path, *, live=False) -> dict[str, str]:
 
 
 def _verify(root: Path, profile_id: str, entries: dict[str, str]) -> int:
+    workspace = Workspace(root)
+    uri = workspace.db_path.absolute().as_uri() + "?mode=ro&immutable=1"
+    with closing(sqlite3.connect(uri, uri=True)) as conn:
+        return _check_workspace(conn, workspace, profile_id, entries)
+
+
+def _check_workspace(
+    conn: sqlite3.Connection, workspace: Workspace, profile_id: str, entries: dict[str, str]
+) -> int:
     if any(entries.get(folder) != "directory" for folder in PRIVATE_DIRS):
         raise ProfileError("Missing private directory.")
-    marker = root / "adopted"
+    marker = workspace.root / "adopted"
     if marker.exists() and marker.read_text() != profile_id:
         raise ProfileError("Mismatched adoption marker.")
-    workspace = Workspace(root)
     nickname = workspace.nickname
     if not nickname.strip() or not nickname.isprintable():
         raise ProfileError("Invalid nickname.")
-    uri = workspace.db_path.absolute().as_uri() + "?mode=ro&immutable=1"
-    with closing(sqlite3.connect(uri, uri=True)) as conn:
-        if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
-            raise ProfileError("Database integrity check failed.")
-        if conn.execute("PRAGMA foreign_key_check").fetchone():
-            raise ProfileError("Broken database reference.")
-        if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
-            raise ProfileError("Unexpected schema version.")
-        if not conn.execute(
-            "SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='remember_history' AND tbl_name='attempts'"
+    if conn.execute("PRAGMA integrity_check").fetchall() != [("ok",)]:
+        raise ProfileError("Database integrity check failed.")
+    if conn.execute("PRAGMA foreign_key_check").fetchone():
+        raise ProfileError("Broken database reference.")
+    if conn.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION:
+        raise ProfileError("Unexpected schema version.")
+    if not conn.execute(
+        "SELECT 1 FROM sqlite_schema WHERE type='trigger' AND name='remember_history' AND tbl_name='attempts'"
+    ).fetchone():
+        raise ProfileError("Missing attempt history trigger.")
+    owners = conn.execute("SELECT profile_id, has_history FROM profile_owner").fetchall()
+    count = conn.execute("SELECT count(*) FROM attempts").fetchone()[0]
+    if owners != [(profile_id, int(count > 0))]:
+        raise ProfileError("Profile owner or attempt history mismatch.")
+    check_assets(conn, entries)
+    return count
+
+
+def enroll(profile_id: str, database: Path, attempts: int) -> None:
+    store = _store(profile_id)
+    workspace = resolve_profile(profile_id)
+    if database.absolute() != workspace.db_path.absolute():
+        raise ProfileError("Expected the verified database path for this profile.")
+    if store.exists() and any(_GENERATION.fullmatch(path.name) for path in store.iterdir()):
+        raise ProfileError("Profile already has backups. Restore a verified generation.")
+    entries = _inventory(workspace.root, live=True)
+    uri = database.absolute().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name IN ('profile_owner', 'remember_history')"
         ).fetchone():
-            raise ProfileError("Missing attempt history trigger.")
-        owners = conn.execute("SELECT profile_id, has_history FROM profile_owner").fetchall()
-        count = conn.execute("SELECT count(*) FROM attempts").fetchone()[0]
-        if owners != [(profile_id, int(count > 0))]:
-            raise ProfileError("Profile owner or attempt history mismatch.")
-        check_assets(conn, entries)
-        return count
+            raise ProfileError("Ownership metadata already exists. Refusing to rebind.")
+        bind_owner(conn, profile_id)
+        if _check_workspace(conn, workspace, profile_id, entries) != attempts:
+            raise ProfileError("Unexpected attempt count. Verify the learner's history.")
 
 
 def _snapshot(workspace: Workspace, root: Path) -> dict[str, str]:
@@ -175,6 +208,10 @@ def restore(profile_id: str, generation: Path) -> None:
 def main(argv=None) -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(required=True, dest="command")
+    bind = commands.add_parser("enroll", help="Offline only. Independently verify ownership first.")
+    bind.add_argument("profile_id")
+    bind.add_argument("--database", type=Path, required=True)
+    bind.add_argument("--expected-attempts", type=int, required=True)
     save = commands.add_parser("backup")
     save.add_argument("profile_id")
     save.add_argument("--keep", type=int, default=30)
@@ -183,7 +220,9 @@ def main(argv=None) -> None:
     recover.add_argument("generation", type=Path)
     args = parser.parse_args(argv)
     try:
-        if args.command == "backup":
+        if args.command == "enroll":
+            enroll(args.profile_id, args.database, args.expected_attempts)
+        elif args.command == "backup":
             print(backup(args.profile_id, args.keep))
         else:
             restore(args.profile_id, args.generation)

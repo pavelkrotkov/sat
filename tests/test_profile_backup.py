@@ -9,7 +9,7 @@ from conftest import add_attempt, add_question
 
 from satprep import config
 from satprep.db import db_context
-from satprep.profile_backup import backup, restore
+from satprep.profile_backup import backup, enroll, main, restore
 from satprep.profiles import (
     ProfileError,
     bind_owner,
@@ -238,3 +238,45 @@ def test_relative_data_directory(tmp_path, monkeypatch):
     first.rename("Updated")
     restore(first.profile_id, saved)
     assert first.nickname == "Original"
+
+
+def test_enroll_existing_workspace_then_recover(pair):
+    first, other = pair
+    sid = prepare(first, "first")
+    with db_context(first.db_path) as conn:
+        conn.execute("DROP TRIGGER remember_history")
+        conn.execute("DROP TABLE profile_owner")
+    with pytest.raises(ProfileError, match="trigger"):
+        backup(first.profile_id)
+    with pytest.raises(ProfileError, match="path"):
+        enroll(first.profile_id, other.db_path, 1)
+    with pytest.raises(ProfileError, match="count"):
+        enroll(first.profile_id, first.db_path, 2)
+    main(["enroll", first.profile_id, "--database", str(first.db_path), "--expected-attempts", "1"])
+    saved = backup(first.profile_id)
+    shutil.rmtree(first.root)
+    restore(first.profile_id, saved)
+    with db_context(first.db_path) as conn:
+        assert session_progress(conn, sid).next_index == 1
+        conn.execute("DELETE FROM attempts")
+    with pytest.raises(ProfileError, match="history"):
+        backup(first.profile_id)
+
+
+@pytest.mark.parametrize("damage", ["wrong_owner", "lost_trigger", "lost_owner", "empty"])
+def test_enrollment_cannot_repair_or_reassign_damaged_ownership(pair, damage):
+    first, other = pair
+    with db_context(first.db_path) as conn:
+        if damage == "wrong_owner":
+            conn.execute("UPDATE profile_owner SET profile_id=?", (other.profile_id,))
+        elif damage == "lost_trigger":
+            conn.execute("DROP TRIGGER remember_history")
+        elif damage == "lost_owner":
+            conn.execute("DROP TABLE profile_owner")
+        else:
+            add_attempt(conn, add_question(conn), True)
+            conn.execute("DELETE FROM attempts")
+    with pytest.raises(ProfileError, match="rebind"):
+        enroll(first.profile_id, first.db_path, 0)
+    with pytest.raises((ProfileError, sqlite3.Error)):
+        backup(first.profile_id)

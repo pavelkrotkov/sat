@@ -21,9 +21,31 @@ state through SQLite, verifies ownership, integrity, registered reports and
 question images, and compares file checksums. If a file changes during the
 copy, retry after that operation finishes. A failed verification leaves all
 older copies in place. A zero count is accepted only for a database with no
-recorded history and no retained nonempty generation. Databases predating
-owner binding require explicit ownership verification before backup. Never
-stamp an unknown database based solely on its directory name.
+recorded history and no retained nonempty generation. Backup never adds or repairs ownership metadata.
+
+## Enroll an older workspace once
+
+Only the local operator should enroll workspaces created before owner
+binding was introduced. Stop the server, scheduled jobs and CLI writers.
+Independently confirm the full profile ID, database path and expected
+attempt count against trusted records for that learner. A nickname or
+directory name alone cannot establish who owns an unbound database.
+Use zero only if you know the learner has never practiced. If you cannot
+verify the history, stop and recover from a trusted copy.
+
+Set `id`, `database` and `attempts` to those verified values. The database
+must be the existing `data/profiles/<id>/satprep.db` for that ID.
+
+```sh
+uv run python -m satprep.profile_backup enroll "$id" --database "$database" --expected-attempts "$attempts"
+uv run python -m satprep.profile_backup backup "$id"
+```
+
+Enrollment records the ID and enables history tracking in one transaction.
+It refuses existing backups, any existing ownership metadata, and count
+or path mismatches. Never remove those safeguards to force enrollment.
+An unbound database has no record of previously deleted attempts, so the
+independent history check matters.
 
 ## Offline recovery
 
