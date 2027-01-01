@@ -130,6 +130,9 @@ def _static_svg(data: bytes) -> bytes:
         if (node.tail or "").strip() and node.tag != "tspan":
             raise ValueError("Unexpected SVG tail")
         _check_attributes(node, ids, refs)
+    for clip in root.iter("clipPath"):
+        if any("clip-path" in child.attrib for child in clip.iter()):
+            raise ValueError("Nested clipping is unsupported")
     if {ref for _, _, ref in refs} != ids.keys():
         raise ValueError("Missing or unused SVG identifiers")
     for node, name, ref in refs:

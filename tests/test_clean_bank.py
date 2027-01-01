@@ -288,3 +288,19 @@ def test_reject_svg_reference_to_wrong_element_type(tmp_path, attr, target):
     data = f'<svg><defs><{target} id="x"/></defs><circle r="2" {attr}="url(#x)"/></svg>'
     with pytest.raises(ValueError, match="reference target"):
         _build_figure(tmp_path, "figure.svg", data.encode())
+
+
+@pytest.mark.parametrize(
+    "definitions",
+    [
+        '<clipPath id="a" clip-path="url(#a)"><rect width="2" height="2"/></clipPath>',
+        '<clipPath id="a"><rect clip-path="url(#b)"/></clipPath>'
+        '<clipPath id="b" clip-path="url(#a)"/>',
+    ],
+)
+def test_circular_clips_cannot_replace_a_bank(tmp_path, definitions):
+    bank = _build_figure(tmp_path, "figure.svg", b'<svg><circle r="2"/></svg>')
+    svg = f'<svg><defs>{definitions}</defs><circle r="4" clip-path="url(#a)"/></svg>'
+    with pytest.raises(ValueError, match="Nested clipping"):
+        _build_figure(tmp_path, "figure.svg", svg.encode())
+    assert read_bank(tmp_path / "bank.json") == bank
