@@ -6,6 +6,7 @@
 <div class="progress"><div style="width: {{ ((idx + 1) * 100 / total)|round(0) }}%"></div></div>
 <p class="drill-meta">
   <span>Question {{ idx + 1 }} of {{ total }}</span>
+  {% if foundation and not is_last %}<a href="{{ prefix }}/">Pause and return home</a>{% endif %}
   {% if fb.streak %}<span class="streak">{{ fb.streak }} in a row</span>{% endif %}
 </p>
 
