@@ -12,11 +12,12 @@ from tempfile import TemporaryDirectory
 from bs4 import BeautifulSoup
 
 from ..config import OFFICIAL_SKILLS
+from . import chart
 from .bank_images import clean_image
 from .fingerprint import fingerprint
 from .ingest import _normalize_qbank_choices
-from .qbank_fetch import sanitize_table
 from .tagger import reasoning_tags
+from .visual_import import normalize_media, require_visual, verified_table
 
 _FIELDS = {
     "ext_id",
@@ -86,7 +87,9 @@ def _table(raw, index: int) -> str:
         for attr in ("colspan", "rowspan", "span"):
             if attr in node.attrs and not re.fullmatch(r"[0-9]+", str(node[attr])):
                 raise ValueError("Invalid bank table span")
-    html = sanitize_table(raw, id_prefix=f"bank-{index}")
+    if len(table.find_all("table")) != 1:
+        raise ValueError("Expected one table")
+    html = verified_table(table.table, f"bank-{index}")
     if not html or "<!--" in html:
         raise ValueError("Invalid bank table")
     # Adjacent breaks become spaces that collapse on the next HTML parse.
@@ -128,7 +131,16 @@ def _question(row: dict, load: Callable[[str], bytes], assets: dict) -> dict:
     correct = _text(row.get("correct"))
     choices = _choices(row.get("choices"), correct)
     texts = [c["text"] for c in choices]
+    if re.search(r"<(?:table|svg|img|figure)\b", passage + stem, re.I):
+        if row.get("images") or row.get("visuals"):
+            raise ValueError("Ambiguous mixed bank visual sources")
+        inline = {}
+        media = normalize_media(passage, stem, None, assets=inline)
+        passage, stem = media["passage"], media["stem"]
+        row = {**row, **media}
+        load = inline.__getitem__
     visuals = _visuals(row, load, assets)
+    require_visual(stem, visuals)
     difficulty = row.get("difficulty")
     return {
         "ext_id": ext_id,
@@ -186,6 +198,19 @@ def read_bank(path: Path) -> dict:
     if _encode(bank) != _encode(expected):
         raise ValueError("Bank validation failed")
     return expected
+
+
+def prepare_record(record, source, directory):
+    def load(name):
+        path = source.with_name(name)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Missing or linked image")
+        return path.read_bytes()
+
+    assets = {}
+    row = _question(record, load, assets)
+    chart.publish({name: base64.b64decode(value) for name, value in assets.items()}, directory)
+    return row
 
 
 def build_bank(source: Path, destination: Path) -> dict:

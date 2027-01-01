@@ -7,12 +7,11 @@ import pytest
 from conftest import add_question
 
 from satprep.corpus.qbank_fetch import (
-    _extract_visuals,
     _normalize,
     insert_qbank_row,
     sanitize_table,
 )
-from tests.test_qbank_fetch import DETAIL, META
+from tests.test_qbank_fetch import DETAIL, META, chart_png
 
 TABLE_HTML = (
     "<figure class='table'>"
@@ -64,8 +63,9 @@ def test_normalize_preserves_table_as_visual(fig_dirs):
     assert row["images"] == []
     # the flattened text fallback still reaches the passage (fingerprint
     # stability: the old ingest stored the same stripped text)
-    assert "Yield by season" in row["passage"]
-    assert "Spring" in row["passage"] and "3.1" in row["passage"]
+    assert "Yield by season" not in row["passage"]
+    assert "Yield by season" in row["_legacy"][0]
+    assert "Spring" in row["_legacy"][0] and "3.1" in row["_legacy"][0]
 
 
 def test_sanitize_table_drops_scripts_and_foreign_tags():
@@ -154,7 +154,7 @@ def test_sanitize_table_empty_cells_yields_none():
 def test_normalize_mixed_visuals_in_document_order(fig_dirs):
     """A table followed by an svg figure in the same field must both be
     preserved, in source order, with the figure saved to disk."""
-    png = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()
+    png = base64.b64encode(chart_png()).decode()
     detail = {
         **DETAIL,
         "stimulus": (
@@ -169,7 +169,7 @@ def test_normalize_mixed_visuals_in_document_order(fig_dirs):
     kinds = [v.get("kind") for v in row["visuals"]]
     assert kinds == ["table", "image", "image"]
     files = [v["file"] for v in row["visuals"] if v.get("kind") == "image"]
-    assert [f.rsplit(".", 1)[1] for f in files] == ["svg", "png"]
+    assert [f.rsplit(".", 1)[1] for f in files] == ["png", "png"]
     assert row["images"] == files
     assert all((fig_dirs / f).exists() for f in files)
 
@@ -442,7 +442,8 @@ def test_extract_visuals_table_text_fallback_preserves_fingerprint(db, fig_dirs)
     from satprep.corpus.fingerprint import fingerprint
 
     html = f"<p>The table shows yields.</p>{TABLE_HTML}"
-    remaining, visuals, _, _ = _extract_visuals("ext-fp", html, fig_dirs)
+    row = _normalize(dict(DETAIL, stimulus=html), META)
+    remaining, visuals = row["_legacy"][0], row["visuals"]
     assert len(visuals) == 1
     # all table markup gone; flattened text present
     assert "<table" not in remaining and "<caption" not in remaining
@@ -527,8 +528,8 @@ def test_audit_counts_preserved_visuals(db, fig_dirs, monkeypatch):
     assert stats["now_tables"] == 1
 
 
-def test_table_wins_over_nested_svg(fig_dirs):
-    """A table wrapper owns nested SVG and remains a table visual."""
+def test_table_with_nested_svg_is_never_partially_imported(fig_dirs):
+    """Dropping a chart inside a data cell changes the question."""
     svg_cell = (
         "<figure class='table'><table><caption>Table S. Data</caption>"
         "<thead><tr><th scope='col'>A</th><th scope='col'>B</th></tr></thead>"
@@ -540,17 +541,14 @@ def test_table_wins_over_nested_svg(fig_dirs):
         "externalid": "ext-svgcell",
     }
     row = _normalize(detail, dict(META, external_id="ext-svgcell"))
-    tables = [v for v in row["visuals"] if v.get("kind") == "table"]
-    assert len(tables) == 1, f"expected a table visual, got {row['visuals']}"
-    assert "Table S. Data" in tables[0]["html"]
-    assert "1.0" in tables[0]["html"]
-    assert not any(v.get("kind") == "image" for v in row["visuals"])
+    assert row is None
+    assert not any(fig_dirs.iterdir())
 
 
 def test_figure_with_multiple_data_uri_images_saves_all(fig_dirs):
     """Every data-URI image in a figure is persisted."""
-    png = base64.b64encode(b"\x89PNG\r\n\x1a\n").decode()
-    png2 = base64.b64encode(b"\x89PNG\r\n\x1a\n" + b"\x00\x01\x02").decode()
+    png = base64.b64encode(chart_png()).decode()
+    png2 = base64.b64encode(chart_png("red")).decode()
     detail = {
         **DETAIL,
         "stimulus": (
