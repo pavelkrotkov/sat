@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import config, family, profiles
+from . import config, family
 from . import reports as reports_mod
 from .analytics import corpus_summary, full_dashboard, recent_session_scores, session_comparison
 from .config import REASONING_TAGS
@@ -71,13 +71,6 @@ def get_conn():
     cannot see it.
     """
     with db_context() as conn:
-        yield conn
-
-
-def _learner_conn(request: Request):
-    with db_context(request.state.workspace.db_path) as conn:
-        if profiles.database_owner(conn) != request.state.workspace.profile_id:
-            raise HTTPException(403, "Profile unavailable.")
         yield conn
 
 
@@ -545,7 +538,7 @@ def reports_serve(request: Request, name: str, conn=Conn):
 def create_app(*, household: bool):
     if household:
         app = family.create_app(practice, templates)
-        app.dependency_overrides[get_conn] = _learner_conn
+        app.dependency_overrides[get_conn] = family.learner_conn
     else:
         app = FastAPI(title="satprep", docs_url=None, redoc_url=None)
         app.include_router(practice)

@@ -437,6 +437,7 @@ def generate_error_report(
     if after_attempt_id < 0 or through_attempt_id < after_attempt_id:
         raise ValueError("attempt interval must satisfy 0 <= after <= through")
     _abort_if_lost(abort_event)
+    reports_dir = _reports_dir(conn, reports_dir)
     window = conn.execute(
         """SELECT COUNT(*) AS total,
                   COALESCE(SUM(CASE WHEN COALESCE(mode, '') != 'historical' THEN 1 ELSE 0 END), 0) AS eligible
@@ -466,7 +467,6 @@ def generate_error_report(
         )
     generated_at = utc_now()
     name = out_name or _default_report_name(uuid.uuid4().hex[:8])
-    reports_dir = _reports_dir(conn, reports_dir)
     if conn.execute(
         "SELECT 1 FROM report_runs WHERE status='completed' AND report_name=? LIMIT 1", (name,)
     ).fetchone():

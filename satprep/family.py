@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
 from . import config, profiles
+from .db import db_context
 
 LIFETIME = 4 * 3600
 COOKIE = "satprep_login"
@@ -193,6 +194,13 @@ def _student(request: Request, scope: str):
     request.state.prefix = f"/practice/{scope}"
 
 
+def learner_conn(request: Request):
+    with db_context(request.state.workspace.db_path) as conn:
+        if profiles.database_owner(conn) != request.state.workspace.profile_id:
+            raise HTTPException(403, "Profile unavailable.")
+        yield conn
+
+
 def figure_path(workspace, name):
     directory = workspace.root / "images"
     path = directory / name
@@ -209,7 +217,9 @@ def figure_path(workspace, name):
     return path
 
 
-@router.get("/practice/{scope}/figures/{name}", dependencies=[Depends(_student)])
+@router.get(
+    "/practice/{scope}/figures/{name}", dependencies=[Depends(_student), Depends(learner_conn)]
+)
 def private_figure(request: Request, name: str):
     path = figure_path(request.state.workspace, name)
     if path is None:

@@ -413,9 +413,19 @@ def students(app, parent):
 
 
 def _check_stale_links(students, links):
-    for (_, browser, base), url in zip(students, links, strict=True):
+    for (learner, browser, base), url in zip(students, links, strict=True):
         browser.visit(base.replace("practice", "logout"), 303, logout=1)
-        browser.visit(url, 403)
+        assert learner.nickname not in browser.visit(url, 403)
+
+
+def test_figure_rejects_swapped_database(students):
+    (learner, browser, base), (other, _, _) = students
+    with (
+        closing(sqlite3.connect(other.db_path)) as source,
+        closing(sqlite3.connect(learner.db_path)) as target,
+    ):
+        source.backup(target)
+    assert learner.nickname not in browser.visit(base + "/figures/graph.svg", 403)
 
 
 def test_private_figures(students):
@@ -428,7 +438,7 @@ def test_private_figures(students):
         url = question.select_one("img")["src"]
         assert browser.visit(url) == f"<svg>{learner.nickname}</svg>"
         assert browser.headers["cache-control"] == "no-store"
-        foreign.visit(url, 403)
+        assert learner.nickname not in foreign.visit(url, 403)
         browser.visit("/figures/graph.svg", 404)
         browser.visit(base + "/figures/../satprep.db", 404)
         (learner.root / "images/linked.svg").symlink_to(other.root / "images/graph.svg")
@@ -499,7 +509,7 @@ def test_colliding_reports(students, monkeypatch):
         assert "Evidence " + learner.nickname in prompts[learner]
         assert "Evidence " + other.nickname not in prompts[learner]
         assert "Private " + other.nickname not in prompts[learner]
-        foreign.visit(links[i], 403)
+        assert learner.nickname not in foreign.visit(links[i], 403)
         (learner.root / "reports/orphan.html").write_text("Unregistered")
         browser.visit(base + "/reports/orphan.html", 404)
         browser.visit(base + "/reports/../satprep.db", 404)
@@ -512,6 +522,10 @@ def test_colliding_reports(students, monkeypatch):
 def test_report_rejects_foreign_directory(students):
     (learner, _, _), (other, _, _) = students
     with db_context(learner.db_path) as db:
+        with pytest.raises(ValueError, match="learner's reports directory"):
+            reports.generate_error_report(
+                db, after_attempt_id=0, through_attempt_id=0, reports_dir=other.root / "reports"
+            )
         result = reports.run_report_generation(db, reports_dir=other.root / "reports")
         assert result.status == reports.FAILED
         assert "learner's reports directory" in result.error
@@ -546,6 +560,7 @@ def test_private_report_retry(students, monkeypatch):
     assert failed == base + "/reports?status=failed"
     assert success.endswith(".html")
     with db_context(other.db_path) as db:
+        assert not reports.generation_in_progress(db)
         assert reports.get_report_watermark(db) == 1
         assert not db.execute("SELECT * FROM report_dirty_events").fetchall()
     with db_context(learner.db_path) as db:
