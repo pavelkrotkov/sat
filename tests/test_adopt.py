@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -8,6 +9,7 @@ from conftest import add_attempt, add_question
 from satprep import analytics, config, profiles
 from satprep.adopt import adopt, restore_legacy
 from satprep.db import db_context
+from satprep.profile_backup import backup, restore
 from satprep.training import sessions, weakness
 
 
@@ -79,8 +81,10 @@ def test_wal_dry_run_publish_and_snapshot_recovery(legacy, tmp_path):
     assert (target.root / "reports/fixture.html").read_text() == "synthetic"
     assert (target.root / "imports/inventory.json").read_text() == "{}"
     assert not target.root.stat().st_mode & 0o077
-    with db_context(target.db_path) as live:
-        assert list(live.iterdump()) == baseline
+    with closing(sqlite3.connect(":memory:")) as expected, db_context(target.db_path) as live:
+        conn.backup(expected)
+        profiles.bind_owner(expected, target.profile_id)
+        assert list(live.iterdump()) == list(expected.iterdump())
         assert analytics.full_dashboard(live) == before
         sessions.submit_answer(
             live, drill["plan"]["session_id"], drill["questions"][1]["id"], "A", 3, 8000
@@ -214,3 +218,29 @@ def test_unreadable_registry_blocks_duplicate_adoption_without_snapshot(
             adopt(config.DB_PATH, "Other", "b" * 32)
     assert profiles.list_profiles() == [existing]
     assert not (config.DATA_DIR / "legacy-adoption").exists()
+
+
+def test_adopted_workspace_can_be_backed_up_and_restored_independently(legacy, tmp_path):
+    source, drill = legacy
+    baseline = list(source.iterdump())
+    owner = adopt(config.DB_PATH, "Twin")
+    adopt(config.DB_PATH, "Twin", owner.profile_id)
+    snapshot = config.DATA_DIR / "legacy-adoption"
+    original = {p: p.read_bytes() for p in snapshot.rglob("*") if p.is_file()}
+    saved = backup(owner.profile_id)
+    owner.rename("Changed")
+    (owner.root / "images/fixture.png").unlink()
+    restore(owner.profile_id, saved)
+    assert owner.nickname == "Twin"
+    assert (owner.root / "adopted").read_text() == owner.profile_id
+    assert (owner.root / "images/fixture.png").read_bytes() == b"figure"
+    assert (owner.root / "reports/fixture.html").read_text() == "synthetic"
+    with db_context(owner.db_path) as live:
+        sessions.submit_answer(
+            live, drill["plan"]["session_id"], drill["questions"][1]["id"], "A", 3, 8000
+        )
+        assert live.execute("SELECT count(*) FROM attempts").fetchone()[0] == 3
+    assert {p: p.read_bytes() for p in snapshot.rglob("*") if p.is_file()} == original
+    restore_legacy(tmp_path / "rollback")
+    with db_context(tmp_path / "rollback/data/satprep.db") as recovered:
+        assert list(recovered.iterdump()) == baseline == list(source.iterdump())

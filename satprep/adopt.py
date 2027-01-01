@@ -14,7 +14,7 @@ from uuid import uuid4
 
 from . import config
 from .db import SCHEMA_VERSION
-from .profiles import ProfileError, Workspace
+from .profiles import PRIVATE_DIRS, ProfileError, Workspace, bind_owner, check_assets
 
 
 def _digest(path: Path) -> str:
@@ -46,25 +46,10 @@ def _inventory(roots: dict[str, Path]) -> dict[str, str]:
 
 
 def _workspace_inventory(root: Path) -> dict[str, str]:
-    for name in ("reports", "images", "imports", "exports"):
+    for name in PRIVATE_DIRS:
         if not (root / name).is_dir():
             raise ProfileError(f"Missing private directory: {name}")
     return _inventory({"": root})
-
-
-def _check_assets(conn: sqlite3.Connection, files: dict[str, str]) -> None:
-    for (name,) in conn.execute("SELECT report_name FROM report_runs WHERE status='completed'"):
-        if f"reports/{name}" not in files or Path(name).name != name:
-            raise ProfileError("Missing registered report.")
-    for images, visuals in conn.execute("SELECT images_json, visuals_json FROM questions"):
-        refs = json.loads(visuals or "[]")
-        names = (
-            [v["file"] for v in refs if v["kind"] == "image"]
-            if refs
-            else json.loads(images or "[]")
-        )
-        if any(f"images/{Path(name).name}" not in files for name in names):
-            raise ProfileError("Missing question figure.")
 
 
 def _backup(source: Path, destination: Path, files: dict[str, str]) -> int:
@@ -83,7 +68,7 @@ def _backup(source: Path, destination: Path, files: dict[str, str]) -> int:
         attempts = copy.execute("SELECT count(*) FROM attempts").fetchone()[0]
         if not attempts:
             raise ProfileError("Expected an established learner with attempts.")
-        _check_assets(copy, files)
+        check_assets(copy, files)
         return attempts
 
 
@@ -171,6 +156,9 @@ def adopt(source: Path, nickname: str, apply: str | None = None) -> Workspace:
             shutil.copytree(snapshot / "learner", candidate)
             if _workspace_inventory(candidate) != files:
                 raise ProfileError("Profile verification failed.")
+        # Only the new profile carries ownership metadata. Keep legacy rollback byte-for-byte intact.
+        with closing(sqlite3.connect(Workspace(candidate).db_path)) as conn, conn:
+            bind_owner(conn, profile_id)
         candidate.rename(target.root)
     return target
 
