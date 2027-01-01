@@ -41,7 +41,7 @@ def _kill_phrase(choices: list[dict], letter: str) -> str:
 
 
 def _distractor_bait(explanation) -> str:
-    if explanation.mode == "llm" and explanation.tempting_answer:
+    if explanation.mode in {"llm", "review"} and explanation.tempting_answer:
         return explanation.tempting_answer
     return "The choice reuses passage concepts and looks text-grounded before its relationship is audited."
 
