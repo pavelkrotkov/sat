@@ -1,7 +1,10 @@
 import base64
 import json
+from io import BytesIO
+from xml.etree import ElementTree
 
 import pytest
+from PIL import Image, PngImagePlugin
 
 from satprep.corpus.clean_bank import build_bank, read_bank
 from satprep.corpus.fingerprint import fingerprint
@@ -44,7 +47,7 @@ def test_offline_bank_is_reproducible_and_usable(tmp_path, db):
     assert len(bank["questions"]) == 2
     assert len(bank["assets"]) == 1
     key, encoded = next(iter(bank["assets"].items()))
-    assert base64.b64decode(encoded) == data
+    assert ElementTree.canonicalize(base64.b64decode(encoded)) == ElementTree.canonicalize(data)
     rows = {q["ext_id"]: q for q in bank["questions"]}
     row = rows["toy-1"]
     assert row["images"] == [key]
@@ -129,8 +132,13 @@ def test_protect_input_files_and_reject_disguised_documents(tmp_path):
     source = tmp_path / "input.json"
     image = tmp_path / "figure.svg"
     source.write_text(json.dumps([dict(ROW, visuals=[{"kind": "image", "file": image.name}])]))
-    image.write_text("<svg/>")
-    for destination in (source, image):
+    image.write_text('<svg><circle r="3"/></svg>')
+    linked_source = tmp_path / "INPUT.json"
+    linked_image = tmp_path / "FIGURE.svg"
+    for original, alias in ((source, linked_source), (image, linked_image)):
+        if not alias.exists():
+            alias.hardlink_to(original)
+    for destination in (source, image, linked_source, linked_image):
         before = destination.read_bytes()
         with pytest.raises(ValueError):
             build_bank(source, destination)
@@ -138,3 +146,87 @@ def test_protect_input_files_and_reject_disguised_documents(tmp_path):
     image.write_text(SENTINEL)
     with pytest.raises(ValueError, match="image format"):
         build_bank(source, tmp_path / "out.json")
+
+
+def test_prefixed_choice_strings_match_bank_identity(tmp_path):
+    source = tmp_path / "input.json"
+    destination = tmp_path / "bank.json"
+    choices = [f"A. {ROW['choices'][0]}", f"(B) {ROW['choices'][1]}"]
+    source.write_text(json.dumps([dict(ROW, choices=choices)]))
+    row = build_bank(source, destination)["questions"][0]
+    assert row["fingerprint"] == fingerprint(ROW["passage"], ROW["stem"], ROW["choices"])
+    source.write_text(json.dumps([dict(ROW, choices=choices[::-1])]))
+    with pytest.raises(ValueError):
+        build_bank(source, destination)
+
+
+def _build_figure(tmp_path, name, data):
+    source = tmp_path / "input.json"
+    (tmp_path / name).write_bytes(data)
+    source.write_text(json.dumps([dict(ROW, visuals=[{"kind": "image", "file": name}])]))
+    return build_bank(source, tmp_path / "bank.json")
+
+
+@pytest.mark.parametrize("fmt", ["PNG", "JPEG"])
+def test_only_pixels_survive_raster_conversion(tmp_path, fmt):
+    metadata = PngImagePlugin.PngInfo()
+    metadata.add_text("Comment", SENTINEL)
+    exif = Image.Exif()
+    exif[270] = SENTINEL
+    raw = BytesIO()
+    Image.new("RGB", (2, 3), "red").save(raw, fmt, pnginfo=metadata, exif=exif)
+    assert SENTINEL.encode() in raw.getvalue()
+    _build_figure(tmp_path, f"diagram.{fmt.lower()}", raw.getvalue())
+    bank = read_bank(tmp_path / "bank.json")
+    name, encoded = next(iter(bank["assets"].items()))
+    assert name.endswith(".png")
+    decoded = base64.b64decode(encoded)
+    assert SENTINEL.encode() not in decoded
+    with Image.open(BytesIO(decoded)) as image:
+        assert image.size == (2, 3)
+        assert not image.info
+        assert image.getpixel((0, 0))[0] >= 250
+
+
+def test_reject_animated_or_truncated_raster(tmp_path):
+    raw = BytesIO()
+    Image.new("RGB", (3, 3), "red").save(
+        raw, "GIF", save_all=True, append_images=[Image.new("RGB", (3, 3), "blue")]
+    )
+    with pytest.raises(ValueError):
+        _build_figure(tmp_path, "animated.gif", raw.getvalue())
+    with pytest.raises(ValueError):
+        _build_figure(tmp_path, "broken.png", b"\x89PNG\r\n\x1a\n")
+    assert not (tmp_path / "bank.json").exists()
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        "<metadata>PRIVATE_SYNTHETIC</metadata>",
+        "<script/>",
+        "<style/>",
+        '<image href="file:///private/figure.png"/>',
+        '<circle fill="url(other.svg)"/>',
+        '<circle stroke="url(#missing)"/>',
+        '<g style="opacity: 0"/>',
+        '<g onclick="go()"/>',
+        "<desc>PRIVATE_SYNTHETIC</desc>",
+        "<!-- PRIVATE_SYNTHETIC -->",
+        "<g>PRIVATE_SYNTHETIC</g>",
+    ],
+)
+def test_reject_nonvisual_content_and_external_references(tmp_path, extra):
+    data = f'<svg><circle r="4"/>{extra}</svg>'.encode()
+    with pytest.raises(ValueError):
+        _build_figure(tmp_path, "figure.svg", data)
+    assert not (tmp_path / "bank.json").exists()
+
+
+def test_local_svg_references_round_trip(tmp_path):
+    data = b'<svg><defs><clipPath id="PRIVATE_SYNTHETIC"><rect width="2" height="2"/></clipPath></defs><circle r="4" clip-path="url(#PRIVATE_SYNTHETIC)"/></svg>'
+    bank = _build_figure(tmp_path, "figure.svg", data)
+    assert read_bank(tmp_path / "bank.json") == bank
+    decoded = base64.b64decode(next(iter(bank["assets"].values())))
+    assert SENTINEL.encode() not in decoded
+    assert b'clip-path="url(#ref-0)"' in decoded

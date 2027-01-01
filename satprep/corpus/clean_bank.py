@@ -8,10 +8,11 @@ import re
 from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from xml.etree import ElementTree
 
 from ..config import OFFICIAL_SKILLS
+from .bank_images import clean_image
 from .fingerprint import fingerprint
+from .ingest import _normalize_qbank_choices
 from .qbank_fetch import sanitize_table
 from .tagger import reasoning_tags
 
@@ -42,10 +43,11 @@ def _choices(raw, correct: str) -> list[dict]:
     letters = "ABCDEFGH"[: len(raw)]
     if len(correct) != 1 or correct not in letters:
         raise ValueError("Answer key must identify one choice")
+    normalized = _normalize_qbank_choices(raw)
     choices = []
-    for letter, item in zip(letters, raw, strict=True):
+    for letter, item, parsed in zip(letters, raw, normalized, strict=True):
         if isinstance(item, str):
-            item = {"letter": letter, "text": item}
+            item = {"letter": parsed["letter"], "text": parsed["text"]}
         if not isinstance(item, dict) or item.keys() - {"letter", "text", "is_correct"}:
             raise ValueError("Unexpected choice fields")
         keyed = letter == correct
@@ -55,31 +57,10 @@ def _choices(raw, correct: str) -> list[dict]:
     return choices
 
 
-def _matches_image(data: bytes, suffix: str) -> bool:
-    if suffix == ".svg":
-        try:
-            root = ElementTree.fromstring(data)
-        except (ElementTree.ParseError, LookupError):
-            return False
-        return root.tag in {"svg", "{http://www.w3.org/2000/svg}svg"}
-    if suffix == ".webp":
-        return data.startswith(b"RIFF") and data[8:12] == b"WEBP"
-    signatures = {
-        ".png": b"\x89PNG\r\n\x1a\n",
-        ".gif": b"GIF8",
-        ".jpg": b"\xff\xd8\xff",
-        ".jpeg": b"\xff\xd8\xff",
-    }
-    return data.startswith(signatures[suffix])
-
-
 def _image(name: str, load: Callable[[str], bytes], assets: dict) -> str:
     if not re.fullmatch(r"[\w-]+\.(png|jpe?g|gif|webp|svg)", name):
         raise ValueError("Expected a bare bank image filename")
-    data = load(name)
-    suffix = Path(name).suffix
-    if not _matches_image(data, suffix):
-        raise ValueError("Unexpected bank image format")
+    data, suffix = clean_image(load(name), Path(name).suffix)
     key = hashlib.sha256(data).hexdigest() + suffix
     assets[key] = base64.b64encode(data).decode("ascii")
     return key
@@ -160,7 +141,8 @@ def _bank(rows, load: Callable[[str], bytes], *, published=False) -> dict:
         fp, ext_id = question["fingerprint"], question["ext_id"]
         if fp in questions or (ext_id and ext_id in ids):
             raise ValueError("Duplicate bank identity")
-        ids.add(ext_id)
+        if ext_id:
+            ids.add(ext_id)
         questions[fp] = question
     bank = {"version": 1, "questions": [questions[k] for k in sorted(questions)], "assets": assets}
     bank["checksum"] = hashlib.sha256(_encode(bank)).hexdigest()
@@ -189,11 +171,11 @@ def build_bank(source: Path, destination: Path) -> dict:
         path = source.with_name(name)
         if path.is_symlink() or not path.is_file():
             raise ValueError("Missing or linked image")
-        if path.resolve() == destination.resolve():
+        if destination.exists() and path.samefile(destination):
             raise ValueError("Cannot overwrite a bank image")
         return path.read_bytes()
 
-    if source.resolve() == destination.resolve():
+    if destination.exists() and source.samefile(destination):
         raise ValueError("Choose a separate bank destination")
     bank = _bank(json.loads(source.read_bytes()), load)
     with TemporaryDirectory(dir=destination.parent) as staging:
