@@ -4,6 +4,7 @@ import asyncio
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -11,7 +12,7 @@ import pytest
 from bs4 import BeautifulSoup
 from conftest import add_question
 
-from satprep import config, family, profiles, server
+from satprep import clock, config, family, profiles, server
 from satprep.db import db_context
 from satprep.training.sessions import create_session
 
@@ -373,3 +374,85 @@ def test_rejected_credential_commit_restores_filesystem(app, parent, monkeypatch
     assert learner.nickname == "One"
     student.visit(base + "/")
     admin.login(learner.profile_id, "765432")
+
+
+def test_parent_overview_week_and_access(app, parent, monkeypatch):
+    browser, manage = parent
+    path = manage + "/overview"
+    assert path in browser.visit(manage)
+    (learner,) = profiles.list_profiles()
+    student = Browser(app)
+    practice = student.login(learner.profile_id, "765432")
+    student.visit(path, 403)
+    student.visit(practice.replace("/practice/", "/parent/") + "/overview", 403)
+    Browser(app).visit(path, 403)
+
+    monday = datetime(2026, 3, 2).astimezone()
+    now = monday + timedelta(hours=12)
+    monkeypatch.setattr(clock, "now_local", lambda: now)
+    with db_context(learner.db_path) as db:
+        qid = add_question(db)
+        later = add_question(db, stem="Later")
+        db.executemany(
+            "INSERT OR REPLACE INTO question_state(question_id,due_at) VALUES (?,?)",
+            [(qid, now.isoformat()), (later, (now + timedelta(seconds=1)).isoformat())],
+        )
+        db.executemany(
+            """INSERT INTO sessions(id,mode,created_at,seed,algo_version,status)
+               VALUES (?, 'drill', ?, 'seed', 'v1', ?)""",
+            [
+                (sid, (monday - timedelta(days=1)).isoformat(), status)
+                for sid, status in [
+                    ("prior", "completed"),
+                    ("done", "completed"),
+                    ("partial", "open"),
+                ]
+            ],
+        )
+        for sid, seconds, elapsed, mode in [
+            ("prior", -1, 8000, "drill"),
+            ("done", 0, 12500, "drill"),
+            ("done", 10, 0, "drill"),
+            ("partial", 300, None, "drill"),
+            ("partial", 3600, 3600000, "drill"),
+            ("partial", 4000, 2000, "drill"),
+            ("import", 5000, 5000, "historical"),
+        ]:
+            timestamp = (monday + timedelta(seconds=seconds)).astimezone(UTC)
+            db.execute(
+                """INSERT INTO attempts(session_id,question_id,correct,attempted_at,time_ms,mode)
+                          VALUES (?,?,1,?,?,?)""",
+                (sid, qid, timestamp.isoformat(), elapsed, mode),
+            )
+    before = learner.db_path.read_bytes()
+    html = browser.visit(path)
+    assert "Last practice · 2026-03-02 01:06" in html
+    assert "Completed sessions · 1" in html
+    assert "Questions answered · 5" in html
+    assert "14.5 seconds (2 of 5 answers timed)" in html
+    assert "Reviews due now · 1" in html
+    assert learner.db_path.read_bytes() == before
+    assert "One" in student.visit(practice + "/")
+
+
+def test_overview_distinguishes_unavailable_empty_and_untimed(parent):
+    browser, manage = parent
+    missing = profiles.create_profile("Missing")
+    missing.db_path.unlink()
+    broken = profiles.create_profile("Broken")
+    broken.db_path.write_bytes(b"invalid synthetic database")
+    untimed = profiles.create_profile("Untimed")
+    with db_context(untimed.db_path) as db:
+        qid = add_question(db)
+        db.execute(
+            """INSERT INTO attempts(session_id,question_id,correct,attempted_at)
+                      VALUES ('open',?,1,?)""",
+            (qid, clock.utc_now()),
+        )
+    page = BeautifulSoup(browser.visit(manage + "/overview"), "html.parser")
+    entries = {s.get_text(strip=True).split(" · ")[0]: s.get_text() for s in page.select("section")}
+    assert "Activity unavailable" in entries["Missing"]
+    assert "Activity unavailable" in entries["Broken"]
+    assert not missing.db_path.exists()
+    assert "No activity this week" in entries["One"]
+    assert "Insufficient timing evidence" in entries["Untimed"]
