@@ -60,6 +60,7 @@ def _context(request):
         "prefix": getattr(state, "prefix", ""),
         "scope": getattr(state, "scope", ""),
         "learner": getattr(state, "workspace", None),
+        "profile_labels": family.profile_labels,
     }
 
 

@@ -10,9 +10,9 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-{% macro identity(profile, peers) -%}
-  {%- set matches = peers|selectattr("nickname", "equalto", profile.nickname)|map(attribute="profile_id")|list -%}
-  {{ profile.nickname }}{% if matches|length > 1 %} ({{ matches.index(profile.profile_id) + 1 }}){% endif %}
+{% set labels = profile_labels() if (household or learner) and profile_labels is defined else {} %}
+{% macro identity(profile) -%}
+  {{ labels.get(profile.profile_id, profile.nickname) }}
 {%- endmacro %}
 {% if household or learner %}
 <nav aria-label="Household">
@@ -26,7 +26,7 @@
 </nav>
 {% if scope %}
 <form method="post" action="/logout/{{ scope }}" class="inline">
-  <strong>Signed in as {{ learner.nickname if learner else "Parent" }}</strong>
+  <strong>Signed in as {{ identity(learner) if learner else "Parent" }}</strong>
   <button type="submit" class="btn ghost">Sign out &amp; switch</button>
 </form>
 {% endif %}

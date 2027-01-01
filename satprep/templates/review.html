@@ -12,6 +12,7 @@
 <article class="review">
   <header>
     <span class="pill {{ 'bad' if not r.correct else 'warn' }}">{{ 'Missed' if not r.correct else 'Correct but unsure' }}</span>
+    {% if not r.correct %}<span>{{ {1: 'Guessed', 2: 'Narrowed to two', 3: 'High confidence'}.get(r.confidence, 'Confidence unrecorded') }}</span>{% endif %}
     You chose <b>{{ r.chosen_letter or '—' }}</b> · Correct answer <b>{{ r.key_letter }}</b>
     <span class="muted">{{ r.official_skill }}</span>
   </header>

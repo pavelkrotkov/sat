@@ -49,8 +49,10 @@
 </div>
 
 {% if not fb.correct %}
+<details>
+<summary>Reflect on this answer (optional)</summary>
 <form method="post" action="{{ prefix }}/feedback/{{ sid }}/{{ idx }}" class="stack">
-  <label>What happened? (optional)
+  <label>What happened?
     <select name="reason" required>
       <option value="" selected disabled>Choose a reason</option>
       {% for reason in self_report_reasons %}<option value="{{ reason }}">{{ reason }}</option>{% endfor %}
@@ -58,6 +60,7 @@
   </label>
   <button class="btn wide" type="submit">Save reflection and continue</button>
 </form>
+</details>
 {% endif %}
 <a class="btn wide" href="{{ prefix }}{{ next_url }}" id="advance">{{ 'See results' if is_last else 'Next question' }}{% if not fb.correct %} · Skip reflection{% endif %}</a>
 <p class="muted" hidden id="advance-keys">Press Enter to continue{% if not fb.correct %} without saving a reflection{% endif %}.</p>

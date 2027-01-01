@@ -13,7 +13,7 @@
 {% endmacro %}
 {% block content %}
 <a href="/parent/{{ scope }}/overview">Household activity</a>
-<h1>{{ profile.nickname }} · Progress</h1>
+<h1>{{ identity(profile) }} · Progress</h1>
 <p>Reviews due now · {{ reviews }}</p>
 <h2>Next practice</h2>
 <p>{{ suggestion }}</p>

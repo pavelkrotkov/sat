@@ -4,6 +4,7 @@ import hashlib
 import re
 import secrets
 import sqlite3
+from collections import Counter
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from time import time
@@ -96,6 +97,29 @@ def _active(db, request):
     if row and row["generation"] == _generation(row["owner"]):
         return row
     return None
+
+
+def profile_labels() -> dict[str, str]:
+    names = {}
+    for workspace in profiles.list_profiles():
+        try:
+            names[workspace.profile_id] = workspace.nickname
+        except (OSError, UnicodeError):
+            names[workspace.profile_id] = "Learner"
+    counts = Counter(names.values())
+    parent_labels = {"Parent", "Parent · manage learners"}
+    reserved = set(names.values())
+    labels = {}
+    for owner, name in names.items():
+        label = name
+        if counts[name] > 1 or name in parent_labels:
+            index = 1
+            while f"{name} ({index})" in reserved:
+                index += 1
+            label = f"{name} ({index})"
+            reserved.add(label)
+        labels[owner] = label
+    return labels
 
 
 @router.get("/")

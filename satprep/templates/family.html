@@ -13,7 +13,7 @@
 {% for profile in learners %}
 <form class="stack" method="post" action="/parent/{{ scope }}">
   <input type="hidden" name="profile_id" value="{{ profile.profile_id }}">
-  <strong>{{ identity(profile, learners) }}</strong>
+  <strong>{{ identity(profile) }}</strong>
   <label>Nickname <input name="nickname" value="{{ profile.nickname }}" required></label>
   {{ pin_field("New PIN (leave blank to keep current)", false) }}
   <button class="btn">Save changes</button>
@@ -32,7 +32,7 @@
   <label>Profile
     <select name="owner">
       {% for profile in learners %}
-      <option value="{{ profile.profile_id }}">{{ identity(profile, learners) }}</option>
+      <option value="{{ profile.profile_id }}">{{ identity(profile) }}</option>
       {% endfor %}
       <option value="parent">Parent · manage learners</option>
     </select>

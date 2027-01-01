@@ -54,6 +54,11 @@
       if (tag === "input" && event.target.type !== "radio") return;
       if (tag === "textarea" || tag === "select") return;
 
+      // Enter on a radio otherwise submits the first confidence button.
+      if (event.key === "Enter" && choices.includes(event.target)) {
+        event.preventDefault();
+        return;
+      }
       var key = event.key.toUpperCase();
 
       var choice = choices.filter(function (input) {
