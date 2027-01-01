@@ -74,6 +74,24 @@ Coaching skips the shared knowledge index because it may contain personal review
 Family mode excludes benchmarks and legacy admin tools.
 Keep the opt-in flag off for normal use until rollout checks pass.
 
+## Foundation practice
+
+Choose **Start Drill → Foundation practice** for up to eight untimed questions
+with feedback after each answer. Other modes remain available. Each new set
+uses the latest completed answer per question, looking at the six most recent
+distinct questions of known difficulty in each official domain. Imports, benchmarks and
+unfinished drills do not establish readiness. Resuming keeps the original set.
+
+- With fewer than six, stay with the usual easy/medium mix.
+- Five or more correct at confidence 3, including at least two medium or hard,
+  allow up to two hard questions from qualifying domains. Guesses never count
+  toward this threshold.
+- Two or more misses in six prioritize up to two additional questions from
+  those domains, easy first. When domains differ, the suggestion favors support.
+- Up to two due easy/medium reviews get first priority, oldest due first.
+  Remaining places favor less-seen easy and medium questions. Unknown
+  difficulty only fills shortages. No permanent level is assigned.
+
 ## Supplying your own permitted data
 
 The application supports local inputs without requiring them to be checked into
