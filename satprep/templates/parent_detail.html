@@ -1,0 +1,50 @@
+{% extends "base.html" %}
+{% set household = true %}
+{% block title %}Learner progress · satprep{% endblock %}
+{% macro evidence(rows) %}
+<table>
+  <thead><tr><th>Domain</th><th>Correct / attempted</th><th>Correct but unsure</th></tr></thead>
+  <tbody>
+    {% for d in rows %}
+    <tr><th scope="row">{{ d.domain or "Unclassified" }}</th><td>{{ d.correct }}/{{ d.attempted }}</td><td>{{ d.low_conf_right }}</td></tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% endmacro %}
+{% block content %}
+<a href="/parent/{{ scope }}/overview">Household activity</a>
+<h1>{{ identity(profile) }} · Progress</h1>
+<p>Reviews due now · {{ reviews }}</p>
+<h2>Next practice</h2>
+<p>{{ suggestion }}</p>
+<h2>Practice trends</h2>
+{% if trends %}
+<p>The previous average uses this learner’s last five completed sessions in the same mode, or fewer if available. Each session counts equally.</p>
+<table>
+  <thead><tr><th>Mode</th><th>Latest</th><th>Previous average</th></tr></thead>
+  <tbody>
+  {% for t in trends %}
+    <tr><th scope="row">{{ t.latest.mode|replace('_', ' ')|capitalize }}</th>
+      <td>{{ t.latest.correct }}/{{ t.latest.n }} ({{ t.latest.accuracy }}%)</td>
+      <td>{% if t.count %}{{ t.baseline }}% ({{ t.count }} session{{ "s" if t.count != 1 }}, {{ t.answers }} answer{{ "s" if t.answers != 1 }}){% else %}First session{% endif %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+<h2>Domains across completed practice sessions</h2>
+{{ evidence(domains) }}
+{% else %}
+<p>No completed practice sessions yet.</p>
+{% endif %}
+{% if intro %}
+<h2>Untimed introduction</h2>
+<p>This provisional evidence is separate from practice and benchmark trends.</p>
+{{ evidence(intro) }}
+{% endif %}
+{% if imported %}<p>Imported answers · {{ imported }} (excluded from trends)</p>{% endif %}
+<h2>Reports</h2>
+{% if report %}
+<a href="/parent/{{ scope }}/overview/{{ profile.profile_id }}{{ report.url }}">Latest completed report · {{ report.generated }} UTC</a>
+{% else %}
+<p>No completed report available.</p>
+{% endif %}
+{% endblock %}

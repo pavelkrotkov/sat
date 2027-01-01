@@ -12,6 +12,7 @@ Untimed answers, missing durations and times over {{ max_minutes }} minutes (pos
   <h2>{{ identity(profile) }}</h2>
   {% set data = profile.activity %}
   {% if data %}
+  <a href="/parent/{{ scope }}/overview/{{ profile.profile_id }}">View progress and reports</a>
   <p>Last practice · {{ data.last.strftime("%Y-%m-%d %H:%M %Z") if data.last else "Never" }}</p>
   {% if not data.answers %}<p>No activity this week</p>{% endif %}
   <p>Completed sessions · {{ data.completed }}<br>

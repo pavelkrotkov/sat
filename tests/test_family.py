@@ -14,7 +14,8 @@ from urllib.parse import urlencode
 
 import pytest
 from bs4 import BeautifulSoup
-from conftest import add_question
+from conftest import add_attempt, add_question
+from test_introduction import item
 
 from satprep import clock, config, explanations, family, profiles, reports, server
 from satprep.db import db_context
@@ -675,3 +676,165 @@ def test_overview_distinguishes_unavailable_empty_and_untimed(parent, monkeypatc
     assert not missing.db_path.exists()
     assert "No activity this week" in entries["One"]
     assert "Insufficient timing evidence" in entries["Untimed"]
+
+
+def _progress_data(profile, improved):
+    with db_context(profile.db_path) as db:
+        qid = add_question(db, pool="fresh_training")
+        db.execute("UPDATE questions SET official_domain=?", (f"Domain {profile.nickname}",))
+        for sid, mode, result in [
+            ("before", "fresh_benchmark", not improved),
+            ("intro", "introduction", True),
+            ("other", "foundation", improved),
+            ("after", "fresh_benchmark", improved),
+        ]:
+            db.execute(
+                """INSERT INTO sessions(id,mode,created_at,seed,algo_version,status)
+                          VALUES (?, ?, '2026-03-01', 'seed', 'v1', 'completed')""",
+                (sid, mode),
+            )
+            add_attempt(db, qid, result, mode=mode, session_id=sid)
+        db.execute("""INSERT INTO report_runs(status,started_at,completed_at,
+                      after_attempt_id,through_attempt_id,report_name)
+                      VALUES ('completed','2026-03-01','2026-03-01',0,4,'same.html')""")
+    directory = profile.root / "reports"
+    directory.mkdir(exist_ok=True)
+    (directory / "same.html").write_text(profile.nickname)
+    (directory / "orphan.html").write_text("unregistered")
+
+
+def test_parent_detail_and_report_scope(parent):
+    browser, manage = parent
+    browser.visit(manage, 303, nickname="Two", pin="234567")
+    overview = manage + "/overview"
+    for profile in profiles.list_profiles():
+        _progress_data(profile, profile.nickname == "One")
+    for profile in profiles.list_profiles():
+        before = profile.db_path.read_bytes()
+        path = overview + "/" + profile.profile_id
+        assert path in browser.visit(overview)
+        page = BeautifulSoup(browser.visit(path), "html.parser")
+        assert browser.headers["cache-control"] == "no-store"
+        assert page.find("a", href=overview)
+        assert page.find("form", action=manage.replace("parent", "logout"))
+        assert "/practice/" not in browser.html
+        assert f"Domain {profile.nickname}" in page.text
+        intro = page.find("h2", string="Untimed introduction").find_next("table")
+        assert intro.select_one("tbody td").text == "1/1"
+        trends = page.find("h2", string="Practice trends").find_next("table")
+        assert sorted(h.text for h in trends.select("tbody th")) == [
+            "Foundation",
+            "Fresh benchmark",
+        ]
+        trend = trends.find("th", string="Fresh benchmark").parent
+        latest, prior = [cell.text for cell in trend.select("td")]
+        if profile.nickname == "One":
+            assert latest == "1/1 (100.0%)" and prior == "0.0% (1 session, 1 answer)"
+            assert "2/3" in page.text
+        else:
+            assert latest == "0/1 (0.0%)" and prior == "100.0% (1 session, 1 answer)"
+            assert "1/3" in page.text
+        report = path + "/reports/same.html"
+        assert page.find("a", href=report)
+        assert browser.visit(report) == profile.nickname
+        assert browser.headers["cache-control"] == "no-store"
+        assert "sandbox" in browser.headers["content-security-policy"]
+        browser.visit(path + "/reports/orphan.html", 404)
+        assert profile.db_path.read_bytes() == before
+
+
+def test_parent_detail_and_report_revoke_old_links(parent):
+    browser, manage = parent
+    (profile,) = profiles.list_profiles()
+    _progress_data(profile, improved=True)
+    path = manage + "/overview/" + profile.profile_id
+    report = path + "/reports/same.html"
+    assert report in browser.visit(path)
+    old = browser.cookie
+    browser.visit(manage.replace("parent", "logout"), 303, logout=1)
+    browser.cookie = old
+    browser.visit(path, 403)
+    browser.visit(report, 403)
+    learner = browser.login(profile.profile_id, "765432")
+    for url in (path, report):
+        browser.visit(url, 403)
+        browser.visit(url.replace(manage, learner.replace("practice", "parent")), 403)
+
+
+def test_parent_detail_new_and_imported_only(parent):
+    browser, manage = parent
+    (profile,) = profiles.list_profiles()
+    path = manage + "/overview/" + profile.profile_id
+    page = browser.visit(path)
+    assert "Start with the untimed introduction" not in page
+    assert "Add fresh questions" in page
+    with db_context(profile.db_path) as db:
+        qid = add_question(db, pool="historical")
+        add_attempt(db, qid, False)
+        db.execute(
+            "INSERT OR REPLACE INTO question_state(question_id,due_at) VALUES (?,?)",
+            (qid, "2000-01-01T00:00:00+00:00"),
+        )
+    page = browser.visit(path)
+    assert "Imported answers · 1" in page
+    assert "No completed practice sessions" in page
+    assert "Review the questions due now" in page
+    assert "Start with the untimed introduction" not in page
+
+
+def test_parent_detail_and_registered_report_recheck_owner(parent):
+    browser, manage = parent
+    (profile,) = profiles.list_profiles()
+    _progress_data(profile, improved=True)
+    path = manage + "/overview/" + profile.profile_id
+    report = path + "/reports/same.html"
+    assert report in browser.visit(path)
+    assert browser.visit(report) == profile.nickname
+    with db_context(profile.db_path) as db:
+        db.execute("UPDATE profile_owner SET profile_id='someone-else'")
+    browser.visit(path, 404)
+    browser.visit(report, 404)
+
+
+def test_parent_detail_does_not_hide_query_errors(parent):
+    browser, manage = parent
+    (profile,) = profiles.list_profiles()
+    with db_context(profile.db_path) as db:
+        db.execute("ALTER TABLE sessions RENAME TO obsolete_sessions")
+    with pytest.raises(sqlite3.OperationalError, match="no such table: sessions"):
+        browser.visit(manage + "/overview/" + profile.profile_id)
+
+
+def test_parent_suggestion_checks_available_questions(app, parent):
+    browser, manage = parent
+    (profile,) = profiles.list_profiles()
+    path = manage + "/overview/" + profile.profile_id
+    with db_context(profile.db_path) as db:
+        for domain in config.OFFICIAL_DOMAINS:
+            for n in range(6):
+                item(db, domain, n, difficulty="easy")
+    before = profile.db_path.read_bytes()
+    assert "Start with the untimed introduction" in browser.visit(path)
+    assert profile.db_path.read_bytes() == before
+    student = Browser(app)
+    base = student.login(profile.profile_id, "765432")
+    student.visit(base + "/introduction", 303, action="skip")
+    with db_context(profile.db_path) as db:
+        db.execute("""INSERT INTO sessions(id,mode,created_at,seed,algo_version,status)
+                      VALUES ('drill','foundation','2026-03-01','seed','v1','completed')""")
+        for row in db.execute(
+            "SELECT id FROM questions WHERE official_domain=?", (config.OFFICIAL_DOMAINS[0],)
+        ):
+            add_attempt(db, row[0], False, mode="foundation", session_id="drill")
+    suggestion = f"Keep practicing foundations in {config.OFFICIAL_DOMAINS[0]}"
+    assert suggestion in student.visit(base + "/start")
+    assert suggestion in browser.visit(path)
+    with db_context(profile.db_path) as db:
+        db.execute(
+            "UPDATE questions SET active=0 WHERE official_domain=?", (config.OFFICIAL_DOMAINS[0],)
+        )
+    assert suggestion not in browser.visit(path)
+    assert suggestion not in student.visit(base + "/start")
+    with db_context(profile.db_path) as db:
+        db.execute("UPDATE questions SET active=0")
+    assert "Add easy or medium questions" in browser.visit(path)

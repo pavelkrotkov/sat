@@ -13,16 +13,18 @@ from .training.attempt_evidence import diagnosed_attempts
 from .training.weakness import cached_profile, ensure_current, risk_scores
 
 
-def domain_evidence(conn, session_id: str | None = None) -> list[dict]:
+def domain_evidence(
+    conn, session_id: str | None = None, *, exclude_intro: bool = False
+) -> list[dict]:
     rows = conn.execute(
         """SELECT q.official_domain AS domain, COUNT(*) AS attempted, SUM(a.correct) AS correct,
                   SUM(CASE WHEN a.correct=1 AND a.confidence<=2 THEN 1 ELSE 0 END) AS low_conf_right
            FROM attempts a JOIN sessions s ON s.id=a.session_id
            JOIN questions q ON q.id=a.question_id
            WHERE s.status='completed' AND a.mode!='historical'
-             AND (? IS NULL OR s.id=?)
+             AND (? IS NULL OR s.id=?) AND (NOT ? OR s.mode!='introduction')
            GROUP BY q.official_domain ORDER BY domain""",
-        (session_id, session_id),
+        (session_id, session_id, exclude_intro),
     )
     return [dict(row) for row in rows]
 
@@ -274,6 +276,10 @@ def recent_session_scores(
     ]
 
 
+def mean_accuracy(sessions):
+    return round(sum(s["accuracy"] for s in sessions) / len(sessions), 1) if sessions else None
+
+
 def session_comparison(conn, session_id: str, summary: dict) -> dict:
     """This session's accuracy against the recent ones that finished before it.
 
@@ -299,7 +305,7 @@ def session_comparison(conn, session_id: str, summary: dict) -> dict:
             else None
         ),
     )
-    baseline = round(sum(p["accuracy"] for p in previous) / len(previous), 1) if previous else None
+    baseline = mean_accuracy(previous)
     delta = round(accuracy - baseline, 1) if accuracy is not None and baseline is not None else None
     best = max((p["accuracy"] for p in previous), default=None)
     return {
