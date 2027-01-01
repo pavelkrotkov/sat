@@ -1,6 +1,8 @@
 """Local registry under data/profiles. A nickname file marks each initialized workspace."""
 
+import json
 import re
+import sqlite3
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -8,6 +10,8 @@ from uuid import uuid4
 
 from . import config
 from .db import db_context
+
+PRIVATE_DIRS = ("reports", "images", "imports", "exports")
 
 
 class ProfileError(ValueError):
@@ -47,18 +51,54 @@ def _nickname(value: str) -> str:
     return name
 
 
+def check_assets(conn: sqlite3.Connection, files: dict[str, str]) -> None:
+    for (name,) in conn.execute("SELECT report_name FROM report_runs WHERE status='completed'"):
+        if (
+            not name
+            or files.get(f"reports/{name}") in (None, "directory")
+            or Path(name).name != name
+        ):
+            raise ProfileError("Missing registered report.")
+    for images, visuals in conn.execute("SELECT images_json, visuals_json FROM questions"):
+        refs = json.loads(visuals or "[]")
+        names = (
+            [v["file"] for v in refs if v["kind"] == "image"]
+            if refs
+            else json.loads(images or "[]")
+        )
+        if any(files.get(f"images/{Path(name).name}") in (None, "directory") for name in names):
+            raise ProfileError("Missing question figure.")
+
+
+def bind_owner(conn, profile_id: str) -> None:
+    """Bind only at creation or explicit adoption. Never infer ownership during backup."""
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS profile_owner(profile_id TEXT PRIMARY KEY, has_history INTEGER NOT NULL)"
+    )
+    owners = conn.execute("SELECT profile_id FROM profile_owner").fetchall()
+    if owners and [row[0] for row in owners] != [profile_id]:
+        raise ProfileError("Database belongs to a different profile.")
+    conn.execute(
+        "INSERT OR IGNORE INTO profile_owner SELECT ?, EXISTS(SELECT 1 FROM attempts)",
+        (profile_id,),
+    )
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS remember_history AFTER INSERT ON attempts
+                    BEGIN UPDATE profile_owner SET has_history=1 WHERE has_history=0; END""")
+
+
 def create_profile(nickname: str) -> Workspace:
     name = _nickname(nickname)
     registry = config.DATA_DIR / "profiles"
     registry.mkdir(parents=True, exist_ok=True)
     with TemporaryDirectory(dir=registry) as directory:
         staging = Workspace(Path(directory))
-        for folder in ("reports", "images", "imports", "exports"):
+        for folder in PRIVATE_DIRS:
             (staging.root / folder).mkdir()
-        with db_context(staging.db_path):
-            pass
+        profile_id = uuid4().hex
+        with db_context(staging.db_path) as conn:
+            bind_owner(conn, profile_id)
         staging.rename(name)
-        return Workspace(staging.root.rename(registry / uuid4().hex))
+        return Workspace(staging.root.rename(registry / profile_id))
 
 
 def list_profiles() -> list[Workspace]:
