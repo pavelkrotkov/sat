@@ -1,10 +1,12 @@
 """Read-only household activity, independent of the student's practice connection."""
 
 import sqlite3
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta
 
-from . import clock, profiles
+from . import analytics, clock, profiles, reports
+from .training import onboarding
+from .training.progress import open_session
 from .training.spacing import is_due
 
 MAX_MINUTES = 10
@@ -27,23 +29,33 @@ def _entry(profile, start, now):
     entry = {"profile_id": profile.profile_id, "nickname": "Learner"}
     try:
         entry["nickname"] = profile.nickname
-        path = profiles.resolve_profile(profile.profile_id).db_path
-        with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
-            db.execute("BEGIN")
-            owners = db.execute("SELECT profile_id FROM profile_owner").fetchall()
-            if owners == [(profile.profile_id,)]:
-                entry["activity"] = _totals(db, start, now)
+        with snapshot(profile.profile_id) as (_, db):
+            entry["activity"] = _totals(db, start, now)
     except (OSError, ValueError, TypeError, OverflowError, sqlite3.Error):
         entry["activity"] = None
     return entry
 
 
-def _totals(db, start, now):
-    db.row_factory = sqlite3.Row
+@contextmanager
+def snapshot(profile_id):
+    profile = profiles.resolve_profile(profile_id)
+    uri = profile.db_path.absolute().as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        db.execute("BEGIN")
+        if profiles.database_owner(db) != profile_id:
+            raise profiles.ProfileError("Profile unavailable.")
+        yield profile, db
+
+
+def _reviews_due(db, now):
     due = db.execute("""SELECT due_at FROM question_state qs
                         JOIN questions q ON q.id=qs.question_id
                         WHERE q.active=1 AND due_at IS NOT NULL""")
-    reviews = sum(is_due(row, now) for row in due)
+    return sum(is_due(row, now) for row in due)
+
+
+def _totals(db, start, now):
     completed = set()
     durations = []
     answers = 0
@@ -68,7 +80,45 @@ def _totals(db, start, now):
         "last": last,
         "completed": len(completed),
         "answers": answers,
-        "reviews": reviews,
+        "reviews": _reviews_due(db, now),
         "timed": len(durations),
         "seconds": sum(durations) / 1000,
+    }
+
+
+def _trends(db):
+    groups = {}
+    for score in analytics.recent_session_scores(db, limit=None):
+        groups.setdefault(score["mode"], []).append(score)
+    for sessions in groups.values():
+        previous = sessions[1:6]
+        yield {
+            "latest": sessions[0],
+            "count": len(previous),
+            "answers": sum(s["n"] for s in previous),
+            "baseline": analytics.mean_accuracy(previous),
+        }
+
+
+def detail(profile, db):
+    intro = db.execute(
+        "SELECT id FROM sessions WHERE mode='introduction' AND status='completed'"
+    ).fetchone()
+    domains = analytics.domain_evidence(db, exclude_intro=True)
+    introduction = analytics.domain_evidence(db, intro[0]) if intro else []
+    return {
+        "profile": profile,
+        "focus": onboarding.practice_focus(domains or introduction)
+        if domains or introduction
+        else None,
+        "reviews": _reviews_due(db, clock.now_local()),
+        "imported": db.execute("SELECT count(*) FROM attempts WHERE mode='historical'").fetchone()[
+            0
+        ],
+        "trends": list(_trends(db)),
+        "intro": introduction,
+        "domains": domains,
+        "can_start": onboarding.can_start(db, profile),
+        "resume": open_session(db, "introduction"),
+        "report": reports.report_meta(db),
     }

@@ -11,7 +11,7 @@ from time import time
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
-from . import activity, config, profiles
+from . import activity, config, profiles, reports
 from .db import db_context
 
 LIFETIME = 4 * 3600
@@ -246,6 +246,43 @@ def parent_overview(request: Request, scope: str):
     _authorize(request, scope, parent=True)
     return request.app.state.templates.TemplateResponse(
         request, "overview.html", activity.overview()
+    )
+
+
+@contextmanager
+def _parent_snapshot(request, scope, profile_id):
+    _authorize(request, scope, parent=True)
+    try:
+        with activity.snapshot(profile_id) as snapshot:
+            yield snapshot
+    except (profiles.ProfileError, OSError, sqlite3.DatabaseError) as exc:
+        raise HTTPException(404, "Profile unavailable.") from exc
+
+
+@router.get("/parent/{scope}/overview/{profile_id}")
+def parent_detail(request: Request, scope: str, profile_id: str):
+    with _parent_snapshot(request, scope, profile_id) as (profile, db):
+        return request.app.state.templates.TemplateResponse(
+            request, "parent_detail.html", activity.detail(profile, db)
+        )
+
+
+@router.get("/parent/{scope}/overview/{profile_id}/reports/{name}")
+def parent_report(request: Request, scope: str, profile_id: str, name: str):
+    with _parent_snapshot(request, scope, profile_id) as (_, db):
+        return report_response(db, name)
+
+
+def report_response(conn, name):
+    path = reports.completed_report_path(conn, name)
+    if path is None:
+        raise HTTPException(status_code=404)
+    return FileResponse(
+        path,
+        media_type="text/html",
+        headers={
+            "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+        },
     )
 
 

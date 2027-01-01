@@ -61,13 +61,17 @@ def start(conn, workspace, *, grade, goals, skip):
     return sid
 
 
-def practice_plan(conn, workspace, sid, evidence):
+def practice_focus(evidence):
     priority = max(evidence, key=lambda d: (d["attempted"] - d["correct"], d["low_conf_right"]))
-    focus = (
+    return (
         priority["domain"]
         if priority["attempted"] > priority["correct"] or priority["low_conf_right"]
         else None
     )
+
+
+def practice_plan(conn, workspace, sid, evidence):
+    focus = practice_focus(evidence)
     questions = usable_questions(conn, workspace.root / "images", ("fresh_training",))
     candidates = [
         q for q in questions if not q.seen_benchmark and (not focus or q.official_domain == focus)
