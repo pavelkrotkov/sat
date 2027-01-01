@@ -17,7 +17,10 @@
   if (mockClock) startCountdown(mockClock);
 
   function startCountdown(clock) {
-    var deadline = Date.now() + Number(clock.dataset.seconds) * 1000;
+    // The server sampled remaining time before the response and deferred script arrived.
+    var navigation = performance.getEntriesByType("navigation")[0];
+    var elapsed = navigation ? performance.now() - navigation.responseStart : 0;
+    var deadline = Date.now() + Number(clock.dataset.remainingMs) - elapsed;
     function tick() {
       var seconds = Math.ceil((deadline - Date.now()) / 1000);
       if (seconds <= 0) {
@@ -26,6 +29,7 @@
       }
       clock.textContent = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
     }
+    tick();
     window.addEventListener("pageshow", tick);
     setInterval(tick, 1000);
   }

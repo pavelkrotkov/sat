@@ -140,6 +140,7 @@ def _exam(conn, sid, *, submit=False):
         "sid": sid,
         "items": items,
         "seconds": math.ceil(remaining.total_seconds()),
+        "remaining_ms": math.ceil(remaining.total_seconds() * 1000),
         "score": score,
         "expired": expired,
     }
@@ -191,6 +192,8 @@ def page(request: Request, sid: str, idx: int, conn=Conn):
     if not 0 <= idx <= SIZE:
         raise HTTPException(404)
     exam = _exam(conn, sid)
+    if exam["score"] is None:
+        conn.execute("UPDATE mock_exams SET position=? WHERE id=? AND position!=?", (idx, sid, idx))
     conn.commit()
     items = exam["items"]
     done = exam["score"] is not None

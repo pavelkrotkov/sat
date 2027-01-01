@@ -8,7 +8,7 @@
 <h2>{{ 'Time expired' if expired else 'Submitted' }} · {{ score }} of {{ total }} correct</h2>
 <p>{{ total - answered }} unanswered. Each blank counts as a miss.</p>
 {% else %}
-<p class="drill-meta"><strong>Time left <span id="mock-clock" data-seconds="{{ seconds }}" data-results="{{ base }}/{{ total }}">{{ '%d:%02d'|format(seconds // 60, seconds % 60) }}</span></strong>
+<p class="drill-meta"><strong>Time left <span id="mock-clock" data-remaining-ms="{{ remaining_ms }}" data-results="{{ base }}/{{ total }}">{{ '%d:%02d'|format(seconds // 60, seconds % 60) }}</span></strong>
 <span>{{ answered }} of {{ total }} answered</span></p>
 <noscript>The timer updates when you change pages. The deadline still applies.</noscript>
 {% endif %}

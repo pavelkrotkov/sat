@@ -170,3 +170,13 @@ def test_overdue_questions_stay_reserved_until_grading_and_respect_outer_transac
         assert graded_mock_ids(conn) == reserved and not reserved_mock_ids(conn)
         conn.rollback()
         assert reserved_mock_ids(conn) == reserved
+
+
+def test_resume_tracks_question_reopened_from_confirmation(exam):
+    browser, base, _ = exam
+    first = browser.visit(base + "/mock/begin", 303, start="yes")
+    summary = browser.visit(first, 303, revision=0, target=27, letter="C")
+    links = BeautifulSoup(browser.visit(summary), "html.parser").select('a[href*="/mock/"]')
+    target = links[4]["href"]
+    assert "Question 5 of 27" in browser.visit(target)
+    assert browser.visit(base + "/mock/begin", 303, start="yes") == target
