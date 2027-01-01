@@ -19,7 +19,7 @@ from ..ids import session_id
 from .candidates import Candidate, row_field
 from .composition import MODE_COMPOSITIONS, compose, eligible_for, pools_for
 from .inventory import reserved_mock_ids
-from .progress import reserved_intro_ids
+from .progress import open_question_ids
 from .weakness import cached_profile, compute_weakness
 
 
@@ -35,7 +35,7 @@ def _load_candidates(conn, include_pools: tuple[str, ...]) -> list[Candidate]:
     ):
         hist_map[r["question_id"]] = r["c"]
     out = []
-    reserved = reserved_intro_ids(conn) | reserved_mock_ids(conn)
+    reserved = open_question_ids(conn, untimed_only=True) | reserved_mock_ids(conn)
     for question in questions:
         if question.id in reserved:
             continue
@@ -188,12 +188,12 @@ def select_drill(
 
     if mode == "fresh_benchmark":
         n = count or config.DEFAULT_DRILL_SIZE
-        rows = conn.execute(
-            """SELECT * FROM questions
-               WHERE active=1 AND pool='protected_benchmark' AND seen_benchmark=0"""
-        ).fetchall()
-        rng.shuffle(rows)
-        rows = rows[:n]
+        ids = [
+            q.id
+            for q in iter_active(conn, pools=("protected_benchmark",), displayable_only=True)
+            if not q.seen_benchmark
+        ]
+        rng.shuffle(ids)
         return {
             "session_id": "",
             "mode": mode,
@@ -201,12 +201,12 @@ def select_drill(
             "algo_version": ALGO_VERSION,
             "items": [
                 {
-                    "question_id": r["id"],
+                    "question_id": qid,
                     "weight": None,
                     "why": [["protected-benchmark-item", 0.0]],
                     "bucket": "protected_unseen",
                 }
-                for r in rows
+                for qid in ids[:n]
             ],
         }
 

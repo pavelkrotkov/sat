@@ -5,8 +5,9 @@ from bs4 import BeautifulSoup
 from conftest import add_question
 from test_family import Browser
 
-from satprep import clock, mock_exam, profiles, server
+from satprep import clock, daily, mock_exam, profiles, server
 from satprep.db import db_context
+from satprep.training import foundation
 from satprep.training.inventory import graded_mock_ids, reserved_mock_ids
 
 pytest_plugins = ["test_family"]
@@ -198,3 +199,18 @@ def test_stale_summary_cannot_finalize_changed_answers(exam):
     revision = current.select_one('[name="revision"]')["value"]
     result = browser.visit(module + "/submit", 303, confirm=True, revision=revision)
     assert "2 of 27 correct" in browser.visit(result)
+
+
+def test_mock_review_exposes_even_skips_without_recording_practice_attempts(exam):
+    browser, base, learner = exam
+    first = browser.visit(base + "/mock/begin", 303, start="yes")
+    module = first.rsplit("/", 1)[0]
+    browser.visit(module + "/submit", 303, confirm=True, revision=0)
+    images = learner.root / "images"
+    with db_context(learner.db_path) as conn:
+        fresh = {add_question(conn, pool="fresh_training", passage=f"New {i}") for i in range(8)}
+        assert set(foundation.plan_foundation(conn, images, seed=1)) == fresh
+        plan = daily.recommendation(conn, learner, images)["plan"]
+        assert len(plan.questions) == 6
+        assert {q.id for q in plan.questions} <= fresh
+        assert not conn.execute("SELECT * FROM attempts").fetchall()

@@ -878,3 +878,37 @@ def test_parent_suggestion_checks_available_questions(app, parent):
     with db_context(profile.db_path) as db:
         db.execute("UPDATE questions SET active=0")
     assert "Add easy or medium questions" in browser.visit(path)
+
+
+def test_legacy_svg_is_repaired_on_delivery_only(students):
+    from xml.etree import ElementTree
+
+    (learner, browser, base), _ = students
+    namespace = 'xmlns="http://www.w3.org/2000/svg"'
+    raw = (
+        '<?xml version="1.0"?>'
+        + f'<svg {namespace} width="80" {namespace}><text>1&ndash;2&deg; &amp; 3<![CDATA[&nbsp;]]></text></svg>'
+    )
+    path = learner.root / "images/graph.svg"
+    path.write_text(raw)
+    svg = browser.visit(base + "/figures/graph.svg")
+    assert ElementTree.fromstring(svg)[0].text == "1–2° & 3&nbsp;"
+    assert browser.headers["content-type"] == "image/svg+xml"
+    assert "sandbox" in browser.headers["content-security-policy"]
+    assert path.read_text() == raw
+
+
+def test_preexisting_drill_cannot_score_a_missing_table(app, parent):
+    (learner,) = profiles.list_profiles()
+    browser = Browser(app)
+    base = browser.login(learner.profile_id, "765432")
+    with db_context(learner.db_path) as db:
+        qid = add_question(db, pool="historical")
+        sid = create_session(db, "error_clinic", count=1)["plan"]["session_id"]
+        db.execute(
+            "UPDATE questions SET stem='Based on the table, which is true?' WHERE id=?", (qid,)
+        )
+    assert "incomplete" in browser.visit(f"{base}/question/{sid}/0", 409)
+    browser.visit(f"{base}/answer/{sid}/0", 409, question_id=qid, letter="A", confidence=3)
+    with db_context(learner.db_path) as db:
+        assert not db.execute("SELECT 1 FROM attempts").fetchone()

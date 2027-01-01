@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import config, family, mock_exam
+from . import config, daily, family, mock_exam
 from . import reports as reports_mod
 from .analytics import (
     corpus_summary,
@@ -99,16 +99,37 @@ def dashboard(request: Request, conn=Conn):
         return templates.TemplateResponse(
             request, "introduction.html", {"preview": preview, "required": PER_DOMAIN}
         )
-    sid = open_session(conn, "introduction") if workspace else None
     return templates.TemplateResponse(
         request,
         "dashboard.html",
         {
             "d": full_dashboard(conn),
-            "intro_sid": sid,
-            "foundation_sid": open_session(conn, "foundation"),
+            **daily.recommendation(conn, workspace, _practice_images(request)),
         },
     )
+
+
+@practice.post("/daily")
+def begin_daily(request: Request, conn=Conn):
+    workspace = _context(request)["learner"]
+    conn.execute("BEGIN IMMEDIATE")
+    if workspace and onboarding.can_start(conn, workspace):
+        return RedirectResponse("/", status_code=303)
+    today = daily.recommendation(conn, workspace, _practice_images(request))
+    if paused := today.get("paused"):
+        sid = next(iter(paused))
+        return RedirectResponse(_next_url(sid, paused[sid]), status_code=303)
+    if completed := today.get("completed"):
+        return RedirectResponse(f"/results/{completed}", status_code=303)
+    questions = today["plan"].questions
+    if not questions:
+        raise HTTPException(409, "No practice questions available.")
+    if workspace:
+        for q in questions:
+            _require_visible(workspace, q.images, q.visuals)
+    sid = onboarding.start_practice(conn, questions, daily=True)
+    _commit(conn)
+    return RedirectResponse(f"/question/{sid}/0", status_code=303)
 
 
 @practice.post("/introduction")
@@ -160,6 +181,14 @@ def start_drill(request: Request, conn=Conn):
 def _practice_images(request):
     workspace = _context(request)["learner"]
     return workspace.root / "images" if workspace else config.IMAGES_DIR
+
+
+def _require_practice_item(workspace, question):
+    if not question.is_displayable:
+        raise HTTPException(
+            409, "This item is incomplete. Start a new drill. No answer was recorded."
+        )
+    _require_visible(workspace, question.images, question.visuals)
 
 
 def _require_visible(workspace, images, visuals):
@@ -218,7 +247,7 @@ def question(request: Request, sid: str, idx: int, conn=Conn):
     if q is None:
         return RedirectResponse("/start", status_code=303)
     if request and hasattr(request.state, "workspace"):
-        _require_visible(request.state.workspace, q.images, q.visuals)
+        _require_practice_item(request.state.workspace, q)
     return templates.TemplateResponse(
         request,
         "question.html",
@@ -269,7 +298,7 @@ def answer(
         q = load_question(conn, question_id)
         if q is None:
             raise HTTPException(404)
-        _require_visible(request.state.workspace, q.images, q.visuals)
+        _require_practice_item(request.state.workspace, q)
     submit_answer(conn, sid, question_id, letter, confidence, elapsed_ms)
     _commit(conn)
     state = session_progress(conn, sid)

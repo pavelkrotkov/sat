@@ -15,6 +15,7 @@ from .config import OFFICIAL_DOMAINS
 from .corpus.questions import load_many
 from .ids import opaque_id
 from .training.inventory import has_mocks, ready_questions
+from .training.progress import open_question_ids
 
 SIZE = 27
 DURATION = timedelta(minutes=32)
@@ -52,11 +53,7 @@ def _valid_question(q):
 
 def _eligible(conn, workspace):
     # A question already assigned to another module could reveal its key mid-exam.
-    reserved = {
-        item["question_id"]
-        for row in conn.execute("SELECT plan_json FROM sessions WHERE status='open'")
-        for item in json.loads(row[0])
-    }
+    reserved = open_question_ids(conn)
     for q in ready_questions(conn, workspace.root / "images", "fresh_training"):
         if q.id in reserved or not _valid_question(q):
             continue
