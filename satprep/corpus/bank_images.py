@@ -1,6 +1,7 @@
 """Reduce permitted bank images to self-contained graphics before packaging."""
 
 import re
+from graphlib import TopologicalSorter
 from io import BytesIO
 from xml.etree import ElementTree
 
@@ -117,6 +118,14 @@ def _parse_svg(data: bytes) -> ElementTree.Element:
     return root
 
 
+def _validate_clipping(root, refs, ids) -> None:
+    targets = {node: ids[ref] for node, name, ref in refs if name == "clip-path"}
+    graph = TopologicalSorter()
+    for clip in root.iter("clipPath"):
+        graph.add(clip, *(targets[node] for node in clip.iter() if node in targets))
+    graph.prepare()  # raises CycleError before publication
+
+
 def _static_svg(data: bytes) -> bytes:
     root = _parse_svg(data)
     ids: dict[str, ElementTree.Element] = {}
@@ -130,9 +139,6 @@ def _static_svg(data: bytes) -> bytes:
         if (node.tail or "").strip() and node.tag != "tspan":
             raise ValueError("Unexpected SVG tail")
         _check_attributes(node, ids, refs)
-    for clip in root.iter("clipPath"):
-        if any("clip-path" in child.attrib for child in clip.iter()):
-            raise ValueError("Nested clipping is unsupported")
     if {ref for _, _, ref in refs} != ids.keys():
         raise ValueError("Missing or unused SVG identifiers")
     for node, name, ref in refs:
@@ -140,6 +146,7 @@ def _static_svg(data: bytes) -> bytes:
         if target.tag not in _TARGETS.get(name, set()):
             raise ValueError("Invalid SVG reference target")
         node.set(name, f"url(#{target.attrib['id']})")
+    _validate_clipping(root, refs, ids)
     root.set("xmlns", _SVG_NS)
     return ElementTree.tostring(root, encoding="utf-8")
 

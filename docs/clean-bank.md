@@ -40,7 +40,7 @@ in visual order. Only referenced files enter the bank.
 Use trusted, reviewed figures. The builder decodes single-frame raster
 images, applies EXIF orientation and saves the pixels as metadata-free RGBA
 PNGs. It rejects animated images. It accepts a limited UTF-8 SVG subset for
-static shapes, text, gradients and single-level clipping. Use presentation attributes
+static shapes, text, gradients and acyclic clipping. Use presentation attributes
 and local `url(#id)` references only. The builder rewrites identifiers and
 rejects missing or unused IDs, declarations, comments, metadata, scripts,
 styles, links and unsupported markup. Review permitted text, IDs, labels

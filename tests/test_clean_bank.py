@@ -1,5 +1,6 @@
 import base64
 import json
+from graphlib import CycleError
 from io import BytesIO
 from xml.etree import ElementTree
 
@@ -241,7 +242,7 @@ def test_reject_nonvisual_content_and_external_references(tmp_path, extra):
 
 
 def test_local_svg_references_round_trip(tmp_path):
-    data = b'<svg><defs><clipPath id="PRIVATE_SYNTHETIC"><rect width="2" height="2"/></clipPath></defs><circle r="4" clip-path="url(#PRIVATE_SYNTHETIC)"/></svg>'
+    data = b'<svg><defs><clipPath id="PRIVATE_SYNTHETIC"><rect width="2" height="2" clip-path="none"/></clipPath></defs><circle r="4" clip-path="url(#PRIVATE_SYNTHETIC)"/></svg>'
     bank = _build_figure(tmp_path, "figure.svg", data)
     assert read_bank(tmp_path / "bank.json") == bank
     decoded = base64.b64decode(next(iter(bank["assets"].values())))
@@ -295,12 +296,21 @@ def test_reject_svg_reference_to_wrong_element_type(tmp_path, attr, target):
     [
         '<clipPath id="a" clip-path="url(#a)"><rect width="2" height="2"/></clipPath>',
         '<clipPath id="a"><rect clip-path="url(#b)"/></clipPath>'
-        '<clipPath id="b" clip-path="url(#a)"/>',
+        '<clipPath id="b"><rect clip-path="url(#a)"/></clipPath>',
     ],
 )
 def test_circular_clips_cannot_replace_a_bank(tmp_path, definitions):
     bank = _build_figure(tmp_path, "figure.svg", b'<svg><circle r="2"/></svg>')
     svg = f'<svg><defs>{definitions}</defs><circle r="4" clip-path="url(#a)"/></svg>'
-    with pytest.raises(ValueError, match="Nested clipping"):
+    with pytest.raises(CycleError):
         _build_figure(tmp_path, "figure.svg", svg.encode())
+    assert read_bank(tmp_path / "bank.json") == bank
+
+
+def test_acyclic_nested_clips_round_trip(tmp_path):
+    svg = b"""<svg><defs>
+    <clipPath id="a"><rect width="2" height="2" clip-path="url(#b)"/></clipPath>
+    <clipPath id="b"><circle r="1"/></clipPath>
+    </defs><rect width="4" height="4" clip-path="url(#a)"/></svg>"""
+    bank = _build_figure(tmp_path, "figure.svg", svg)
     assert read_bank(tmp_path / "bank.json") == bank
