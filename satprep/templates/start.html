@@ -17,6 +17,8 @@
   <p>Add easy or medium questions to the practice bank and refresh it to start foundation practice.</p>
   {% endif %}
 </section>
+<h2>Timed drills</h2>
+<p>Each question has its own stopwatch. You’ll see feedback after each answer, including in Hard Mixed.</p>
 <form method="post" action="{{ prefix }}/begin">
   <label>Mode
     <select name="mode">
@@ -27,12 +29,12 @@
     </select>
   </label>
   <label>Count <input type="number" name="count" min="0" max="40" placeholder="(mode default)"></label>
-  <label>Focus tag (optional)
+  <label>Focus (optional)
     <select name="focus_tag">
       <option value="" {% if not focus %}selected{% endif %}>auto (weakest)</option>
-      {% for t in weak_tags %}<option value="{{ t }}" {% if focus == t %}selected{% endif %}>{{ t }}</option>{% endfor %}
+      {% for t in weak_tags %}<option value="{{ t }}" {% if focus == t %}selected{% endif %}>{{ t|replace('_', ' ') }}</option>{% endfor %}
       <optgroup label="all tags">
-      {% for t in reasoning_tags %}{% if t not in weak_tags %}<option value="{{ t }}" {% if focus == t %}selected{% endif %}>{{ t }}</option>{% endif %}{% endfor %}
+      {% for t in reasoning_tags %}{% if t not in weak_tags %}<option value="{{ t }}" {% if focus == t %}selected{% endif %}>{{ t|replace('_', ' ') }}</option>{% endif %}{% endfor %}
       </optgroup>
     </select>
   </label>

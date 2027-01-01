@@ -3,13 +3,16 @@
 {% block title %}Review · satprep{% endblock %}
 {% block content %}
 {% import "_visuals.html" as vx %}
-<h1>Review Mistakes</h1>
+<h1>Review misses and unsure answers</h1>
+{% if reviews %}
+<p>{{ reviews|rejectattr('correct')|list|length }} missed · {{ reviews|selectattr('correct')|list|length }} correct but unsure</p>
+{% endif %}
 {% if not reviews %}<p>Clean session — nothing to review.</p>{% endif %}
 {% for r in reviews %}
 <article class="review">
   <header>
-    <span class="pill {{ 'bad' if not r.correct else 'warn' }}">{{ 'WRONG' if not r.correct else 'shaky' }} · conf {{ r.confidence }}</span>
-    <b>your {{ r.chosen_letter or '—' }}</b> → key <b>{{ r.key_letter }}</b>
+    <span class="pill {{ 'bad' if not r.correct else 'warn' }}">{{ 'Missed' if not r.correct else 'Correct but unsure' }}</span>
+    You chose <b>{{ r.chosen_letter or '—' }}</b> · Correct answer <b>{{ r.key_letter }}</b>
     <span class="muted">{{ r.official_skill }}</span>
   </header>
 {% set ctx = {
@@ -24,10 +27,12 @@
       'selectable': False,
   } %}
   {% include '_question_context.html' %}
+  {% if not learner %}
   {% if r.reasoning_tags %}<p><label>reasoning tags:</label> {{ r.reasoning_tags|join(', ') }}</p>{% endif %}
   {% if r.trap_tags %}<p><label>trap:</label> {{ r.trap_tags|join(' + ') }}</p>{% endif %}
+  {% endif %}
   {% if r.passage_skeleton %}
-    <p><label>logical skeleton (derived):</label></p>
+    <p><label>Passage outline</label></p>
     <ul class="skeleton">{% for s in r.passage_skeleton %}<li>{{ s }}</li>{% endfor %}</ul>
   {% endif %}
   {% if r.rationale_official %}
@@ -37,12 +42,14 @@
   {% else %}
     <p class="muted">no official rationale stored; lesson below is rule-derived.</p>
   {% endif %}
+  {% if not learner %}
   <p><label>decisive evidence:</label></p>
   <ul>
     <li><b>{{ r.key_letter }}</b> works because: {{ r.key_text }}</li>
     {% if not r.correct %}<li><b>{{ r.chosen_letter or '—' }}</b> fails: {{ r.chosen_text or 'no answer recorded' }}</li>{% endif %}
   </ul>
   {% if r.why_key_works %}<details><summary>why the key works <span class="muted">(excerpt)</span></summary><p>{{ r.why_key_works }}</p></details>{% endif %}
+  {% endif %}
   {% if r.lesson %}<p class="lesson"><label>rule:</label> {{ r.lesson }}</p>{% endif %}
 </article>
 {% endfor %}

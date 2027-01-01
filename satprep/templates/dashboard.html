@@ -1,17 +1,17 @@
 {% extends "base.html" %}
 {% block title %}satprep{% endblock %}
 {% block content %}
+<section class="next-up stack">
 {% if intro_sid %}
-<section class="next-up stack">
   <h2>Untimed introduction</h2>
-  <p>Your answers are saved. Pick up where you left off.</p>
+  <p>Answers saved. Resume where you left off.</p>
   <a class="btn" href="{{ prefix }}/results/{{ intro_sid }}">Resume</a>
-</section>
 {% else %}
-<section class="next-up stack">
   <h2>{{ 'Ready when you are' if learner or d.next_action.has_history else 'Start here' }}</h2>
-  {% if d.next_action.focus_tag %}
-    <p class="lede">Next drill targets <b>{{ d.next_action.focus_tag }}</b> — your weakest reasoning pattern right now.</p>
+  {% if learner and d.next_action.has_history and not d.recent_sessions %}
+    <p class="lede">See Progress for your plan or start a drill for untimed practice.</p>
+  {% elif d.next_action.focus_tag %}
+    <p class="lede">Suggested focus · <b>{{ d.next_action.focus_tag|replace('_', ' ') }}</b></p>
   {% else %}
     <p class="lede">A targeted drill is 12 questions, about 15 minutes.</p>
   {% endif %}
@@ -22,9 +22,8 @@
   {% if d.next_action.last_session_at %}
     <p class="muted">Last session {{ d.next_action.last_session_at[:10] }}</p>
   {% endif %}
-</section>
-
 {% endif %}
+</section>
 
 {% if foundation_sid %}
 <a class="btn" href="{{ prefix }}/results/{{ foundation_sid }}">Resume foundation practice</a>
@@ -51,7 +50,7 @@
     {% for t in d.practice_tags[:5] %}
     <div class="bar-row">
       <div class="bar-head">
-        <span class="name"><a href="{{ prefix }}/start?focus={{ t.name }}">{{ t.name }}</a></span>
+        <span class="name"><a href="{{ prefix }}/start?focus={{ t.name }}">{{ t.name|replace('_', ' ') }}</a></span>
         <span class="value">{{ t.wrong }}/{{ t.seen }} wrong</span>
       </div>
       <div class="bar-track"><div class="bar-fill risk" style="width: {{ [t.risk_score, 100]|min }}%"></div></div>

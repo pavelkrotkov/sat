@@ -20,6 +20,8 @@
   if (advance) enhanceFeedback(advance);
 
   function enhanceQuestion(form) {
+    var hints = document.getElementById("answer-keys");
+    if (hints) hints.hidden = false;
     var started = Date.now();
     var elapsed = document.getElementById("elapsed_ms");
     var timer = document.getElementById("timer");
@@ -60,6 +62,7 @@
       if (choice) {
         event.preventDefault();
         choice.checked = true;
+        choice.focus();
         // :has(input:checked) is CSS-only, but assistive tech and any listener
         // need the event a real click would have produced.
         choice.dispatchEvent(new Event("change", { bubbles: true }));
@@ -81,6 +84,8 @@
   }
 
   function enhanceFeedback(link) {
+    var hints = document.getElementById("advance-keys");
+    if (hints) hints.hidden = false;
     document.addEventListener("keydown", function (event) {
       if (event.metaKey || event.ctrlKey || event.altKey) return;
       if (event.key === "Enter" || event.key === " ") {

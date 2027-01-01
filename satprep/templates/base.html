@@ -10,7 +10,10 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-{% macro identity(profile) %}{{ profile.nickname }} · {{ profile.profile_id[-8:] }}{% endmacro %}
+{% macro identity(profile, peers) -%}
+  {%- set matches = peers|selectattr("nickname", "equalto", profile.nickname)|map(attribute="profile_id")|list -%}
+  {{ profile.nickname }}{% if matches|length > 1 %} ({{ matches.index(profile.profile_id) + 1 }}){% endif %}
+{%- endmacro %}
 {% if household or learner %}
 <nav aria-label="Household">
   <a href="{{ prefix }}/" class="brand">satprep</a>
@@ -23,7 +26,7 @@
 </nav>
 {% if scope %}
 <form method="post" action="/logout/{{ scope }}" class="inline">
-  <strong>Signed in as {{ identity(learner) if learner else "Parent" }}</strong>
+  <strong>Signed in as {{ learner.nickname if learner else "Parent" }}</strong>
   <button type="submit" class="btn ghost">Sign out &amp; switch</button>
 </form>
 {% endif %}

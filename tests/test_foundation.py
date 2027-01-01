@@ -80,6 +80,7 @@ def test_short_foundation_coaches_and_resumes_without_using_reserved_items(app, 
     assert path == results
     result = BeautifulSoup(browser.visit(results), "html.parser")
     assert "Keep practicing foundations" in result.text
+    assert "median time" not in result.text
     assert {b["value"] for b in result.select("button[name=mode]")} == {
         "foundation",
         "targeted_drill",

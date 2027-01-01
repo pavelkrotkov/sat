@@ -45,5 +45,5 @@
     {% endfor %}
     </ul>
   {% endif %}
-  {% if ctx.source_label %}<p class="muted source-line">source: {{ ctx.source_label }}</p>{% endif %}
+  {% if ctx.source_label and not learner %}<p class="muted source-line">source: {{ ctx.source_label }}</p>{% endif %}
 </article>

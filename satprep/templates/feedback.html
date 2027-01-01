@@ -18,7 +18,7 @@
       {% if fb.correct %}
         answered {{ fb.chosen_letter }} · confidence {{ fb.confidence }}
       {% else %}
-        you answered {{ fb.chosen_letter or '—' }} · the key is {{ fb.key_letter }}
+        Answer saved · You chose {{ fb.chosen_letter or '—' }} · Correct answer {{ fb.key_letter }}
       {% endif %}
     </span>
   </span>
@@ -40,7 +40,7 @@
 <div class="key-line">
   <span class="label">Key — {{ fb.key_letter }}</span>
   <p>{{ fb.key_text }}</p>
-  {% if fb.why_key_works %}<p class="muted">why the key works (excerpt) — {{ fb.why_key_works }}</p>{% endif %}
+  {% if fb.why_key_works %}<p class="muted">why the key works — {{ fb.why_key_works }}</p>{% endif %}
   {% if not fb.correct and fb.chosen_text %}
     <span class="label">Your answer — {{ fb.chosen_letter }}</span>
     <p>{{ fb.chosen_text }}</p>
@@ -50,14 +50,15 @@
 
 {% if not fb.correct %}
 <form method="post" action="{{ prefix }}/feedback/{{ sid }}/{{ idx }}" class="stack">
-  <label>What happened?
+  <label>What happened? (optional)
     <select name="reason" required>
-      <option value="" selected disabled>Optional self-report</option>
+      <option value="" selected disabled>Choose a reason</option>
       {% for reason in self_report_reasons %}<option value="{{ reason }}">{{ reason }}</option>{% endfor %}
     </select>
   </label>
-  <button class="btn wide" type="submit">Save & continue</button>
+  <button class="btn wide" type="submit">Save reflection and continue</button>
 </form>
 {% endif %}
-<a class="btn wide" href="{{ prefix }}{{ next_url }}" id="advance">{{ 'See results' if is_last else ('Skip →' if not fb.correct else 'Next question →') }}</a>
+<a class="btn wide" href="{{ prefix }}{{ next_url }}" id="advance">{{ 'See results' if is_last else 'Next question' }}{% if not fb.correct %} · Skip reflection{% endif %}</a>
+<p class="muted" hidden id="advance-keys">Press Enter to continue{% if not fb.correct %} without saving a reflection{% endif %}.</p>
 {% endblock %}

@@ -9,7 +9,7 @@
 Untimed answers, missing durations and times over {{ max_minutes }} minutes (possible idle time) are excluded from time.</p>
 {% for profile in entries %}
 <section class="card">
-  <h2>{{ identity(profile) }}</h2>
+  <h2>{{ identity(profile, entries) }}</h2>
   {% set data = profile.activity %}
   {% if data %}
   <a href="/parent/{{ scope }}/overview/{{ profile.profile_id }}">View progress and reports</a>
