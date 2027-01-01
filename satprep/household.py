@@ -4,7 +4,6 @@ import argparse
 import fcntl
 import json
 import os
-import re
 from pathlib import Path
 
 from . import config, profile_backup, profiles, reports
@@ -42,7 +41,21 @@ def _execute(owner: str, job: str, jobs: dict, owners: set[str], replica: Path |
     else:
         if not replica or jobs["backup"]["result"] != "success":
             raise RuntimeError("No target or current generation.")
-        profile_backup.transfer(owner, jobs["backup"]["generation"], replica)
+        generation = jobs["backup"]["generation"]
+        profile_backup.transfer(owner, generation, replica)
+        jobs[job]["generation"] = generation
+
+
+def _needs_retry(job: str, jobs: dict) -> bool:
+    record = jobs.get(job, {})
+    if record.get("result") in ("failure", "running"):
+        return True
+    backup = jobs.get("backup", {})
+    return (
+        job == "transfer"
+        and backup.get("result") == "success"
+        and backup["generation"] != record.get("generation")
+    )
 
 
 def _run_owner(
@@ -51,11 +64,10 @@ def _run_owner(
     jobs = state.setdefault(owner, {})
     failed = False
     work = ["backup"] if owner == "family" else ["report", "backup"]
-    if replica or "transfer" in jobs:
+    if replica:
         work.append("transfer")
     for job in work:
-        record = jobs.get(job, {})
-        if retry and record.get("result") not in ("failure", "running"):
+        if retry and not _needs_retry(job, jobs):
             continue
         _record(path, state, owner, job, "running")
         try:
@@ -80,11 +92,11 @@ def run(action: str, replica: Path | None) -> int:
         if action == "status":
             print(json.dumps(state, indent=2, sort_keys=True))
             return 0
-        owners = {p.name for p in registry.iterdir() if re.fullmatch("[0-9a-f]{32}", p.name)}
+        owners = {p.profile_id for p in profiles.list_profiles()}
         if not owners:
             raise ValueError("No registered learners.")
         failed = 0
-        for owner in sorted(owners | state.keys() | {"family"}):
+        for owner in sorted(owners | {"family"}):
             if not _run_owner(owner, owners, state, status, action == "retry", replica):
                 failed += 1
         print(f"Owners with failed jobs: {failed}")

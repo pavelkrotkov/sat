@@ -94,9 +94,12 @@ def test_offsite_registry_recovery(parent, tmp_path, monkeypatch):
     old = learner.login(a.profile_id, "444444")
     seed(a)
     seed(b)
+    incomplete = config.DATA_DIR / "profiles" / ("a" * 32)
+    incomplete.mkdir()
     replica = tmp_path / "replica"
     replica.mkdir(mode=0o700)
     assert household.run("run", replica) == 0
+    assert incomplete.name not in status()
     report = next((a.root / "reports").glob("*.html"))
     expected = report.read_bytes()
     clean = tmp_path / "recovered"
@@ -193,3 +196,41 @@ def test_disconnected_volume_does_not_receive_local_copies(parent, tmp_path, mon
     for jobs in status().values():
         assert jobs["backup"]["result"] == "success"
         assert jobs["transfer"]["result"] == "failure"
+
+
+def test_retry_replicates_new_generation_after_interrupted_backup(parent, tmp_path, monkeypatch):
+    owner = profiles.list_profiles()[0].profile_id
+    replica = tmp_path / "replica"
+    replica.mkdir(mode=0o700)
+    assert household.run("run", replica) == 0
+    previous = status()[owner]["backup"]["generation"]
+
+    def interrupt(*args):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(profile_backup, "backup", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            household.run("run", replica)
+    assert household.run("retry", replica) == 0
+    current = status()[owner]
+    generation = current["backup"]["generation"]
+    assert generation != previous
+    assert current["transfer"]["generation"] == generation
+    assert (replica / owner / generation / owner / "satprep.db").is_file()
+
+
+def test_switch_to_local_keeps_transfer_history(parent, tmp_path):
+    replica = tmp_path / "replica"
+    replica.mkdir(mode=0o700)
+    assert household.run("run", None) == 0
+    saved = status()
+    assert household.run("retry", replica) == 0
+    prior = status()
+    assert household.run("run", None) == 0
+    assert household.run("retry", None) == 0
+    for owner, jobs in status().items():
+        assert prior[owner]["backup"] == saved[owner]["backup"]
+        assert jobs["transfer"] == prior[owner]["transfer"]
+        assert jobs["backup"]["generation"] != jobs["transfer"]["generation"]
+        assert len(list((replica / owner).iterdir())) == 1

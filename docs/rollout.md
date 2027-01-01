@@ -115,8 +115,12 @@ verified snapshot, or reconnect the mount). Run as the service owner.
 .venv/bin/python -m satprep.household status
 ```
 
-Omit the replica option on local-only installations. Retry only revisits
-failed or interrupted jobs. A transfer retry reuses the saved generation.
+To switch back to local-only operation, remove the replica override, reload
+systemd and omit `--replica` on manual runs. Earlier transfer results stay
+visible. Compare the last successful transfer generation with the current
+backup generation to see what is off-host. Retry revisits failed or
+interrupted jobs. With `--replica` it also sends the latest verified
+generation if a matching transfer has yet to succeed.
 After a delayed report succeeds, run a fresh cycle to capture it. Check
 that every ID and the family snapshot have a verified generation before
 retiring a recovery set. See [recovery and retention](profile-backup.md#household-recovery).
