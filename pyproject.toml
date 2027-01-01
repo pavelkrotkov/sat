@@ -11,11 +11,15 @@ dependencies = [
     "python-multipart>=0.0.9",
 ]
 
+[project.optional-dependencies]
+bank = ["pillow>=13.0.0"]
+
 [project.scripts]
 satprep = "satprep.cli:main"
 
 [dependency-groups]
 dev = [
+    "pillow>=13.0.0",
     "pre-commit>=4.6.2",
     "pytest>=8",
     "pyyaml>=6.0",     # KB lint script (scripts/check_kb.py) and rebuild.sh nav edit

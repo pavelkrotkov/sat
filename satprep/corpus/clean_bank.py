@@ -1,0 +1,229 @@
+"""Offline bank-only source. Never read learner databases or corpus archives."""
+
+import argparse
+import base64
+import hashlib
+import json
+import re
+from collections.abc import Callable
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from bs4 import BeautifulSoup
+
+from ..config import OFFICIAL_SKILLS
+from .bank_images import clean_image
+from .fingerprint import fingerprint
+from .ingest import _normalize_qbank_choices
+from .qbank_fetch import sanitize_table
+from .tagger import reasoning_tags
+
+_FIELDS = {
+    "ext_id",
+    "passage",
+    "stem",
+    "choices",
+    "correct",
+    "rationale",
+    "domain",
+    "skill",
+    "difficulty",
+    "visuals",
+    "images",
+}
+
+
+def _text(value, *, optional=False) -> str:
+    if not isinstance(value, str) or (not optional and not value.strip()):
+        raise ValueError("Expected bank text")
+    value.encode("utf-8")  # SQLite cannot store lone surrogates accepted by JSON.
+    return value
+
+
+def _choices(raw, correct: str) -> list[dict]:
+    if not isinstance(raw, list) or not 2 <= len(raw) <= 8:
+        raise ValueError("Invalid choice count")
+    letters = "ABCDEFGH"[: len(raw)]
+    if len(correct) != 1 or correct not in letters:
+        raise ValueError("Answer key must identify one choice")
+    if any(
+        isinstance(item, str) and len(item.splitlines()) > 1 and re.match(r"^\s*\(?[A-H][.)]", item)
+        for item in raw
+    ):
+        raise ValueError("Use structured choices for multiline labels")
+    normalized = _normalize_qbank_choices(raw)
+    choices = []
+    for letter, item, parsed in zip(letters, raw, normalized, strict=True):
+        if isinstance(item, str):
+            item = {"letter": parsed["letter"], "text": parsed["text"]}
+        if not isinstance(item, dict) or item.keys() - {"letter", "text", "is_correct"}:
+            raise ValueError("Unexpected choice fields")
+        keyed = letter == correct
+        if item.get("letter") != letter or item.get("is_correct", keyed) is not keyed:
+            raise ValueError("Inconsistent choice label or key")
+        choices.append({"letter": letter, "text": _text(item.get("text")), "is_correct": keyed})
+    return choices
+
+
+def _image(name: str, load: Callable[[str], bytes], assets: dict) -> str:
+    if not re.fullmatch(r"[\w-]+\.(png|jpe?g|gif|webp|svg)", name):
+        raise ValueError("Expected a bare bank image filename")
+    data, suffix = clean_image(load(name), Path(name).suffix)
+    key = hashlib.sha256(data).hexdigest() + suffix
+    assets[key] = base64.b64encode(data).decode("ascii")
+    return key
+
+
+def _table(raw, index: int) -> str:
+    raw = _text(raw)
+    if "<?" in raw or "<!" in raw:
+        raise ValueError("Unexpected table markup")
+    table = BeautifulSoup(raw, "html.parser")
+    ids = [th["id"] for th in table.find_all("th") if th.get("id")]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Duplicate bank table header ID")
+    for node in table.find_all(["th", "td", "col"]):
+        for attr in ("colspan", "rowspan", "span"):
+            if attr in node.attrs and not re.fullmatch(r"[0-9]+", str(node[attr])):
+                raise ValueError("Invalid bank table span")
+    html = sanitize_table(raw, id_prefix=f"bank-{index}")
+    if not html or "<!--" in html:
+        raise ValueError("Invalid bank table")
+    # Adjacent breaks become spaces that collapse on the next HTML parse.
+    return str(BeautifulSoup(html, "html.parser"))
+
+
+def _visuals(row: dict, load: Callable[[str], bytes], assets: dict) -> list[dict]:
+    raw = row.get("visuals", [])
+    if not isinstance(raw, list):
+        raise ValueError("Expected a visual list")
+    visuals = []
+    filenames = []
+    for index, item in enumerate(raw):
+        if not isinstance(item, dict):
+            raise ValueError("Expected a visual record")
+        if item.get("kind") == "image" and item.keys() == {"kind", "file"}:
+            name = _text(item["file"])
+            filenames.append(name)
+            visuals.append({"kind": "image", "file": _image(name, load, assets)})
+        elif item.get("kind") == "table" and item.keys() == {"kind", "html"}:
+            visuals.append({"kind": "table", "html": _table(item["html"], index)})
+        else:
+            raise ValueError("Unexpected visual fields")
+    if row.get("images", filenames) != filenames:
+        raise ValueError("Image references must match visuals")
+    return visuals
+
+
+def _question(row: dict, load: Callable[[str], bytes], assets: dict) -> dict:
+    ext_id = _text(row.get("ext_id", ""), optional=True)
+    if ext_id and not re.fullmatch(r"[a-zA-Z0-9_-]+", ext_id):
+        raise ValueError("Invalid external bank ID")
+    domain = _text(row.get("domain"))
+    skill = _text(row.get("skill"))
+    if skill not in OFFICIAL_SKILLS.get(domain, []):
+        raise ValueError("Invalid bank domain or skill")
+    passage = _text(row.get("passage", ""), optional=True)
+    stem = _text(row.get("stem"))
+    correct = _text(row.get("correct"))
+    choices = _choices(row.get("choices"), correct)
+    texts = [c["text"] for c in choices]
+    visuals = _visuals(row, load, assets)
+    difficulty = row.get("difficulty")
+    return {
+        "ext_id": ext_id,
+        "domain": domain,
+        "skill": skill,
+        "passage": passage,
+        "stem": stem,
+        "correct": correct,
+        "choices": choices,
+        "difficulty": difficulty if difficulty in ("easy", "medium", "hard") else "",
+        "rationale": _text(row.get("rationale", ""), optional=True),
+        "fingerprint": fingerprint(passage, stem, texts),
+        "tags": sorted(reasoning_tags(passage, stem, texts)),
+        "visuals": visuals,
+        "images": [v["file"] for v in visuals if v["kind"] == "image"],
+    }
+
+
+def _encode(value: dict) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
+
+
+def _bank(rows, load: Callable[[str], bytes], *, published=False) -> dict:
+    if not isinstance(rows, list) or not rows:
+        raise ValueError("Expected a non-empty bank array")
+    allowed = _FIELDS | {"fingerprint", "tags"} if published else _FIELDS
+    assets = {}
+    questions = {}
+    ids = set()
+    for row in rows:
+        if not isinstance(row, dict) or row.keys() - allowed:
+            raise ValueError("Unexpected bank fields")
+        question = _question(row, load, assets)
+        fp, ext_id = question["fingerprint"], question["ext_id"]
+        if fp in questions or (ext_id and ext_id in ids):
+            raise ValueError("Duplicate bank identity")
+        if ext_id:
+            ids.add(ext_id)
+        questions[fp] = question
+    bank = {"version": 1, "questions": [questions[k] for k in sorted(questions)], "assets": assets}
+    bank["checksum"] = hashlib.sha256(_encode(bank)).hexdigest()
+    return bank
+
+
+def read_bank(path: Path) -> dict:
+    """Recheck identity, asset references and integrity before provisioning."""
+    bank = json.loads(path.read_bytes())
+    if not isinstance(bank, dict) or not isinstance(bank.get("assets"), dict):
+        raise ValueError("Invalid bank format")
+
+    def load(name: str) -> bytes:
+        return base64.b64decode(_text(bank["assets"].get(name)), validate=True)
+
+    expected = _bank(bank.get("questions"), load, published=True)
+    if _encode(bank) != _encode(expected):
+        raise ValueError("Bank validation failed")
+    return expected
+
+
+def build_bank(source: Path, destination: Path) -> dict:
+    """Publish only after every record and its referenced assets validate."""
+
+    def load(name: str) -> bytes:
+        path = source.with_name(name)
+        if path.is_symlink() or not path.is_file():
+            raise ValueError("Missing or linked image")
+        if destination.exists() and path.samefile(destination):
+            raise ValueError("Cannot overwrite a bank image")
+        return path.read_bytes()
+
+    if destination.exists() and source.samefile(destination):
+        raise ValueError("Choose a separate bank destination")
+    bank = _bank(json.loads(source.read_bytes()), load)
+    with TemporaryDirectory(dir=destination.parent) as staging:
+        temporary = Path(staging) / "bank.json"
+        temporary.touch(mode=0o600)
+        temporary.write_bytes(_encode(bank))
+        read_bank(temporary)
+        temporary.replace(destination)
+    return bank
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("source", type=Path)
+    parser.add_argument("destination", type=Path)
+    args = parser.parse_args()
+    try:
+        bank = build_bank(args.source, args.destination)
+    except (ValueError, OSError):
+        parser.error(
+            "Check the bank schema, figures and destination. Raster figures require --extra bank."
+        )
+    print(len(bank["questions"]), "questions,", len(bank["assets"]), "assets,", bank["checksum"])
+
+
+if __name__ == "__main__":
+    main()
