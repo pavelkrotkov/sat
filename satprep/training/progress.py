@@ -23,12 +23,15 @@ def open_session(conn, mode):
     return row[0] if row else None
 
 
-def open_question_ids(conn):
-    rows = conn.execute("""
+def open_question_ids(conn, *, untimed_only=False):
+    rows = conn.execute(
+        """
         SELECT DISTINCT json_extract(item.value, '$.question_id')
         FROM sessions s, json_each(s.plan_json) item
-        WHERE s.status='open'
-    """)
+        WHERE s.status='open' AND (NOT ? OR s.mode IN ('foundation','introduction'))
+    """,
+        (untimed_only,),
+    )
     return {row[0] for row in rows}
 
 

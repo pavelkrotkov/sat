@@ -160,3 +160,14 @@ def test_custom_foundation_neither_completes_nor_replaces_the_daily_set(app, par
     results = f"{base}/results/{daily}"
     assert card(browser, base).a["href"] == results
     assert browser.visit(action, 303, action="start") == results
+
+
+def test_drill_does_not_reveal_unfinished_daily_items(app, parent):
+    learner, browser, base = prepare(app)
+    browser.visit(base + "/introduction", 303, action="skip")
+    daily = browser.visit(base + "/daily", 303, action="start").split("/")[-2]
+    drill = browser.visit(base + "/begin", 303, mode="targeted_drill", count=40).split("/")[-2]
+    with db_context(learner.db_path) as conn:
+        reserved = session_progress(conn, daily).ids
+        other = session_progress(conn, drill).ids
+        assert reserved and other and set(reserved).isdisjoint(other)
