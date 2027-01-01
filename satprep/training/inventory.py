@@ -37,12 +37,15 @@ def usable_questions(
 ) -> Iterator[Question]:
     reserved = reserved_mock_ids(conn)
     for question in iter_active(conn, pools=pools, displayable_only=True):
+        files = (
+            [v["file"] for v in question.visuals if v["kind"] == "image"]
+            if question.visuals
+            else question.images
+        )
         if (
             question.id not in reserved
             and question.key
-            and all(
-                name in pending or (images / Path(name).name).is_file() for name in question.images
-            )
+            and all(name in pending or (images / Path(name).name).is_file() for name in files)
         ):
             yield question
 

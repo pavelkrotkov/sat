@@ -201,6 +201,16 @@ def test_stale_summary_cannot_finalize_changed_answers(exam):
     assert "2 of 27 correct" in browser.visit(result)
 
 
+def test_missing_inline_figure_excluded_from_daily_and_mock(exam):
+    browser, base, learner = exam
+    with db_context(learner.db_path) as conn:
+        conn.execute(
+            """UPDATE questions SET visuals_json='[{"kind":"image","file":"missing.png"}]'"""
+        )
+        assert not daily.recommendation(conn, learner, learner.root / "images")["plan"].questions
+    browser.visit(base + "/mock/begin", 409, start="yes")
+
+
 def test_mock_review_exposes_even_skips_without_recording_practice_attempts(exam):
     browser, base, learner = exam
     first = browser.visit(base + "/mock/begin", 303, start="yes")

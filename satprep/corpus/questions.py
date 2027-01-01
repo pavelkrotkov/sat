@@ -21,9 +21,11 @@ import json
 import re
 from dataclasses import dataclass, field
 
+_VISUAL_NOUN = r"the (?:table|graph|chart|scatterplot|diagram|figure)s?\b"
 _VISUAL_PROMPT = re.compile(
     r"\b(?:according to|based on|(?:data|information) (?:from|in)|the text and|shown in|describes?) "
-    r"the (?:table|graph|chart|scatterplot|diagram|figure)s?\b",
+    rf"{_VISUAL_NOUN}|\b{_VISUAL_NOUN} (?:shows?|displays?|presents?)\b"
+    rf"|\bpresented in {_VISUAL_NOUN}",
     re.IGNORECASE,
 )
 

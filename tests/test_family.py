@@ -887,7 +887,7 @@ def test_legacy_svg_is_repaired_on_delivery_only(students):
     namespace = 'xmlns="http://www.w3.org/2000/svg"'
     raw = (
         '<?xml version="1.0"?>'
-        + f'<svg {namespace} width="80" {namespace}><text>1&ndash;2&deg; &amp; 3<![CDATA[&nbsp;]]></text></svg>'
+        + f'<svg {namespace} width="80" {namespace} {namespace}><text>1&ndash;2&deg; &amp; 3<![CDATA[&nbsp;]]></text></svg>'
     )
     path = learner.root / "images/graph.svg"
     path.write_text(raw)
