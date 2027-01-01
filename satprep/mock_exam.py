@@ -117,7 +117,7 @@ def begin(request: Request, conn=Conn):
     return _redirect(sid, 0)
 
 
-def _exam(conn, sid, *, submit=False):
+def _exam(conn, sid, *, submit_revision=None):
     # Serialize finalization and draft edits, sampling the clock after acquiring the lock.
     if not conn.in_transaction:
         conn.execute("BEGIN IMMEDIATE")
@@ -129,9 +129,15 @@ def _exam(conn, sid, *, submit=False):
     items = json.loads(row["items"])
     remaining = datetime.fromisoformat(row["deadline"]) - _now()
     score, expired = row["score"], row["expired"]
-    if score is None and (submit or remaining <= timedelta(0)):
-        score = sum(i["key"] == i["letter"] for i in items)
+    revision = sum(item["revision"] for item in items)
+    if score is None and (submit_revision is not None or remaining <= timedelta(0)):
         expired = remaining <= timedelta(0)
+        if not expired and submit_revision != revision:
+            raise HTTPException(
+                409,
+                "Answers changed in another tab. Refresh the summary and check your answers before submitting.",
+            )
+        score = sum(i["key"] == i["letter"] for i in items)
         conn.execute(
             "UPDATE mock_exams SET score=?, expired=? WHERE id=?",
             (score, expired, sid),
@@ -139,6 +145,7 @@ def _exam(conn, sid, *, submit=False):
     return {
         "sid": sid,
         "items": items,
+        "revision": revision,
         "seconds": math.ceil(remaining.total_seconds()),
         "remaining_ms": math.ceil(remaining.total_seconds() * 1000),
         "score": score,
@@ -147,10 +154,10 @@ def _exam(conn, sid, *, submit=False):
 
 
 @router.post("/{sid}/submit")
-def submit(sid: str, confirm: bool = Form(...), conn=Conn):
+def submit(sid: str, confirm: bool = Form(...), revision: int = Form(...), conn=Conn):
     if not confirm:
         raise HTTPException(400)
-    _exam(conn, sid, submit=True)
+    _exam(conn, sid, submit_revision=revision)
     conn.commit()
     return _redirect(sid, SIZE)
 

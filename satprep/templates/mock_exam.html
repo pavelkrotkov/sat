@@ -38,6 +38,7 @@
 <p><strong>{{ total - answered }} unanswered</strong> · {{ items|selectattr('flag')|list|length }} flagged.
 Blanks count as misses. You cannot change answers after submitting.</p>
 <form method="post" action="{{ base }}/submit">
+<input type="hidden" name="revision" value="{{ revision }}">
 <button class="btn" name="confirm" value="true">Confirm submission</button>
 </form>
 {% endif %}

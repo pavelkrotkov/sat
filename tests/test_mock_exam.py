@@ -60,22 +60,22 @@ def test_mock_skip_flag_change_submit_and_review(exam):
         browser.visit(base + "/begin", 409, mode=mode)
     check = browser.visit(resume, 303, revision=2, target=27, letter="C")
     assert "26 unanswered" in browser.visit(check)
-    browser.visit(module + "/submit", 400, confirm=False)
-    result = browser.visit(module + "/submit", 303, confirm=True)
+    browser.visit(module + "/submit", 400, confirm=False, revision=4)
+    result = browser.visit(module + "/submit", 303, confirm=True, revision=4)
     assert "1 of 27 correct" in browser.visit(result)
     assert "Unanswered" in browser.visit(url)
     review = browser.visit(resume)
     assert "Hidden reasoning" in review and "Correct answer <b>C" in review
     assert base + "/figures/chart.png" in review
     browser.visit(url, 303, revision=0, target=1, letter="C")
-    browser.visit(module + "/submit", 303, confirm=True)
+    browser.visit(module + "/submit", 303, confirm=True, revision=0)
     assert "1 of 27 correct" in browser.visit(result)
     assert result in browser.visit(base + "/start")
     assert "Only 0" in browser.visit(base + "/mock/begin", 409, start="yes")
     browser.visit(base + "/begin", 303, mode="targeted_drill")
 
 
-@pytest.mark.parametrize("arrival", ["save", "resume", "start"])
+@pytest.mark.parametrize("arrival", ["save", "resume", "start", "stale_submit"])
 def test_server_deadline_is_inclusive(exam, monkeypatch, arrival):
     browser, base, _ = exam
     now = "2026-01-01T23:50:00+00:00"
@@ -88,6 +88,8 @@ def test_server_deadline_is_inclusive(exam, monkeypatch, arrival):
     now = "2026-01-02T00:22:00+00:00"
     if arrival == "start":
         assert "Review mock exam" in browser.visit(base + "/start")
+    if arrival == "stale_submit":
+        browser.visit(url.rsplit("/", 1)[0] + "/submit", 303, confirm=True, revision=0)
     if arrival == "save":
         browser.visit(url, 303, revision=0, target=1, letter="B")
     html = browser.visit(url)
@@ -120,7 +122,7 @@ def test_mock_requires_own_scope_and_own_exam(exam, parent):
     guessed = url.replace(base, peer_base)
     peer.visit(guessed, 404)
     peer.visit(guessed, 404, revision=0, target=0, letter="C")
-    peer.visit(guessed.rsplit("/", 1)[0] + "/submit", 404, confirm=True)
+    peer.visit(guessed.rsplit("/", 1)[0] + "/submit", 404, confirm=True, revision=0)
     assert "0 of 27 answered" in browser.visit(url)
 
 
@@ -136,7 +138,7 @@ def test_source_bank_edits_do_not_change_exam_or_review(exam):
     assert "Hidden reasoning" not in original and "Hidden reasoning" not in page
     assert base + "/figures/chart.png" in page
     browser.visit(url, 303, revision=0, target=27, letter="C")
-    result = browser.visit(url.rsplit("/", 1)[0] + "/submit", 303, confirm=True)
+    result = browser.visit(url.rsplit("/", 1)[0] + "/submit", 303, confirm=True, revision=1)
     assert "1 of 27 correct" in browser.visit(result)
     review = browser.visit(url)
     assert "Hidden reasoning" in review and "Correct answer <b>C" in review
@@ -180,3 +182,19 @@ def test_resume_tracks_question_reopened_from_confirmation(exam):
     target = links[4]["href"]
     assert "Question 5 of 27" in browser.visit(target)
     assert browser.visit(base + "/mock/begin", 303, start="yes") == target
+
+
+def test_stale_summary_cannot_finalize_changed_answers(exam):
+    browser, base, _ = exam
+    url = browser.visit(base + "/mock/begin", 303, start="yes")
+    module = url.rsplit("/", 1)[0]
+    summary = browser.visit(url, 303, revision=0, target=27, letter="C")
+    original = BeautifulSoup(browser.visit(summary), "html.parser")
+    stale = original.select_one('[name="revision"]')["value"]
+    browser.visit(module + "/2", 303, revision=0, target=27, letter="C")
+    browser.visit(module + "/submit", 409, confirm=True, revision=stale)
+    current = BeautifulSoup(browser.visit(summary), "html.parser")
+    assert "25 unanswered" in current.get_text()
+    revision = current.select_one('[name="revision"]')["value"]
+    result = browser.visit(module + "/submit", 303, confirm=True, revision=revision)
+    assert "2 of 27 correct" in browser.visit(result)

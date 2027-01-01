@@ -17,21 +17,26 @@
   if (mockClock) startCountdown(mockClock);
 
   function startCountdown(clock) {
-    // The server sampled remaining time before the response and deferred script arrived.
+    // The server sampled the clock between requestStart and responseStart.
+    // Display the lower bound, but wait for the upper bound before fetching results.
     var navigation = performance.getEntriesByType("navigation")[0];
-    var elapsed = navigation ? performance.now() - navigation.responseStart : 0;
-    var deadline = Date.now() + Number(clock.dataset.remainingMs) - elapsed;
+    var remaining = Number(clock.dataset.remainingMs);
+    var origin = Date.now() - performance.now();
+    var deadline = navigation ? origin + navigation.requestStart + remaining : Date.now() + remaining;
+    var resultsAt = navigation ? origin + navigation.responseStart + remaining : deadline;
     function tick() {
-      var seconds = Math.ceil((deadline - Date.now()) / 1000);
-      if (seconds <= 0) {
-        window.location.replace(clock.dataset.results);
-        return;
-      }
+      var now = Date.now();
+      var seconds = Math.max(0, Math.ceil((deadline - now) / 1000));
       clock.textContent = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+      if (now >= resultsAt) {
+        clearInterval(timer);
+        window.removeEventListener("pageshow", tick);
+        window.location.replace(clock.dataset.results);
+      }
     }
-    tick();
+    var timer = setInterval(tick, 1000);
     window.addEventListener("pageshow", tick);
-    setInterval(tick, 1000);
+    tick();
   }
 
   var form = document.getElementById("answer-form");
