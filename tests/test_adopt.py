@@ -138,6 +138,7 @@ def test_failed_publication_keeps_legacy_and_snapshot(legacy, monkeypatch):
     with pytest.raises(OSError, match="cutover"):
         adopt(config.DB_PATH, "Twin", "c" * 32)
     assert not profiles.list_profiles()
+    assert not config.legacy_disabled()
     monkeypatch.setattr(Path, "rename", original)
     with pytest.raises(profiles.ProfileError, match="Snapshot differs"):
         adopt(config.DB_PATH, "Other", "d" * 32)

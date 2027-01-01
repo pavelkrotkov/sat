@@ -1,10 +1,23 @@
 """Central configuration: paths, taxonomy, and tunable constants."""
 
+import os
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = REPO_ROOT / "data"
 DB_PATH = DATA_DIR / "satprep.db"
+
+
+def legacy_disabled() -> bool:
+    """Jobs and login shells need not inherit the serving unit's environment."""
+    registry = DATA_DIR / "profiles"
+    return (
+        os.getenv("SATPREP_FAMILY") == "1"
+        or (DATA_DIR / "family.db").exists()
+        or (DATA_DIR / "profile-backups").exists()
+        or (registry.exists() and any(registry.iterdir()))
+    )
+
 
 # Raw sources (read-only; never modified by satprep)
 BLUEBOOK_JSON = REPO_ROOT / "outputs" / "wrong_questions.json"

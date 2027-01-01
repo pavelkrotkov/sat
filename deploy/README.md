@@ -1,5 +1,8 @@
 # Serving satprep on a home-network box
 
+For households, follow the [rollout checklist](../docs/rollout.md). The seed,
+installer, nightly backup and restore below are single-user procedures.
+
 Runbook for an always-on Linux machine on a trusted local network. The serving
 box owns `data/satprep.db`; do not maintain a second writable copy because
 attempt/spacing histories are not mergeable.

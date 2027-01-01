@@ -1,0 +1,7 @@
+# Use the same on-disk checks as the CLI even if sudo or systemd drops the flag.
+(
+    cd "$REPO"
+    python3 -B -c 'from satprep.config import legacy_disabled
+if legacy_disabled():
+    raise SystemExit("Single-user deployment disabled. See docs/rollout.md.")'
+)

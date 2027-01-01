@@ -12,6 +12,7 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$REPO/deploy/legacy-only"
 DB="${SATPREP_DB:-$REPO/data/satprep.db}"
 DEST="${SATPREP_BACKUP_DIR:-$REPO/backups}"
 KEEP="${SATPREP_BACKUP_KEEP:-30}"
