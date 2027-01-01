@@ -273,3 +273,20 @@ def test_invisible_asset_outside_original_viewport_is_rejected(tmp_path):
     source.write_text(json.dumps([dict(ROW, visuals=[{"kind": "image", "file": "bad.svg"}])]))
     with pytest.raises(ValueError):
         build_bank(source, tmp_path / "release.json")
+
+
+def test_html_wrapping_preserves_paragraphs_and_plain_text_lines(figures):
+    html = "<p><b>Hello</b>\n<i>world</i></p><p>Next.</p>"
+    assert qb._normalize(dict(DETAIL, stimulus=html), META)["passage"] == "Hello world\nNext."
+    text = "One & two\n\nThree."
+    assert qb._normalize(dict(DETAIL, stimulus=text), META)["passage"] == text
+
+
+def test_rejects_unsupported_choice_visual_without_dropping_it(figures):
+    detail = dict(
+        DETAIL,
+        answerOptions=[{"content": "First" + SVG}, {"content": "Second"}],
+        correct_answer=["A"],
+    )
+    assert qb._normalize(detail, META) is None
+    assert not figures.exists()

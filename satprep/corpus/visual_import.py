@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from html import unescape
 from pathlib import Path
 
 from bs4 import BeautifulSoup
@@ -190,8 +191,8 @@ def verified_table(table, prefix):
 
 
 def _part(raw, visuals, assets):
-    if "<" not in raw and "&" not in raw:
-        return raw
+    if not re.search(r"</?[a-zA-Z][\w:-]*\b", raw):
+        return unescape(raw)
     doc = BeautifulSoup(raw, "html.parser")
     for figure in doc.select("figure"):
         if not figure.select_one("table,svg,img"):
@@ -206,6 +207,14 @@ def _part(raw, visuals, assets):
         else:
             visuals.append(chart.image_record(node, assets, len(assets) + 1))
         node.replace_with(" ")
+    return _prose(doc)
+
+
+def _prose(doc):
+    # Only markup creates lines in HTML. Source wrapping inside a paragraph is whitespace.
+    for text in list(doc.strings):
+        if "\n" in text or "\r" in text:
+            text.replace_with(re.sub(r"\s+", " ", text))
     for br in doc.select("br"):
         br.replace_with("\n")
     for block in doc.select("p,li,blockquote"):
@@ -213,6 +222,10 @@ def _part(raw, visuals, assets):
     return "\n".join(
         " ".join(line.split()) for line in doc.get_text(" ").splitlines() if line.strip()
     )
+
+
+def has_visual_markup(value):
+    return bool(re.search(r"<(?:table|svg|img|figure)\b", value, re.I))
 
 
 def require_visual(stem, visuals):

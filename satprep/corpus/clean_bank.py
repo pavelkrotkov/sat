@@ -17,7 +17,13 @@ from .bank_images import clean_image
 from .bluebook import answer_letter as _letter
 from .fingerprint import fingerprint
 from .tagger import reasoning_tags
-from .visual_import import normalize_media, require_visual, verified_table, visual_fingerprint
+from .visual_import import (
+    has_visual_markup,
+    normalize_media,
+    require_visual,
+    verified_table,
+    visual_fingerprint,
+)
 
 _FIELDS = {
     "ext_id",
@@ -153,7 +159,9 @@ def _question(row: dict, load: Callable[[str], bytes], assets: dict) -> dict:
     correct = _text(row.get("correct"))
     choices = _choices(row.get("choices"), correct)
     texts = [c["text"] for c in choices]
-    if re.search(r"<(?:table|svg|img|figure)\b", passage + stem, re.I):
+    if any(has_visual_markup(text) for text in texts):
+        raise ValueError("Visual answer choices are unsupported")
+    if has_visual_markup(passage + stem):
         if row.get("images") or row.get("visuals"):
             raise ValueError("Ambiguous mixed bank visual sources")
         inline = {}
@@ -241,7 +249,7 @@ def prepare_visuals(record, source, directory):
         return path.read_bytes()
 
     assets = {}
-    if re.search(r"<(?:table|svg|img|figure)\b", record["passage"] + record["stem"], re.I):
+    if has_visual_markup(record["passage"] + record["stem"]):
         raise ValueError("Ambiguous mixed bank visual sources")
     visuals = _visuals(record, load, assets)
     require_visual(record["stem"], visuals)

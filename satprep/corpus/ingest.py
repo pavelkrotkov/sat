@@ -25,7 +25,7 @@ from .clean_bank import _normalize_qbank_choices, prepare_visuals
 from .identity import match_question, storage_key
 from .qbank_fetch import insert_qbank_row
 from .tagger import diagnose_attempt
-from .visual_import import normalize_media
+from .visual_import import has_visual_markup, normalize_media
 
 
 def _parse_bluebook_record(rec: dict, stats: dict, snapshots) -> tuple[dict, str]:
@@ -322,6 +322,8 @@ def _prepare_import(row, path):
     choices = _normalize_qbank_choices(row["choices"])
     correct = _letter(row["correct"])
     if len(choices) < 2 or sum(c["letter"] == correct for c in choices) != 1 or not correct:
+        return None
+    if any(not c["text"] or has_visual_markup(c["text"]) for c in choices):
         return None
     for c in choices:
         c["is_correct"] = c["letter"] == correct

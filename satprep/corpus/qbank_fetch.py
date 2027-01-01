@@ -28,7 +28,7 @@ from ..config import SKILL_TO_DOMAIN
 from . import chart
 from . import fingerprint as fpmod
 from .identity import match_question, storage_key
-from .visual_import import normalize_media, visual_fingerprint
+from .visual_import import has_visual_markup, normalize_media, visual_fingerprint
 from .visual_import import sanitize_table as sanitize_table
 
 BASE = "https://qbank-api.collegeboard.org/msreportingquestionbank-prod/questionbank"
@@ -94,11 +94,11 @@ def fetch_question(external_id: str) -> dict | None:
         return None
 
 
-def _normalize(
-    detail: dict, meta: dict, image_dir: Path | None = None, *, audit_only=False, assets=None
-) -> dict | None:
+def _answers(detail):
     options = detail.get("answerOptions") or []
     if len(options) < 2 or not all(isinstance(o, dict) for o in options):
+        return None
+    if any(has_visual_markup(option.get("content") or "") for option in options):
         return None
     letters = [chr(ord("A") + i) for i in range(len(options))]
     correct_letter = ""
@@ -119,6 +119,16 @@ def _normalize(
         return None
     for c in choices:
         c["is_correct"] = c["letter"] == correct_letter
+    return choices, correct_letter
+
+
+def _normalize(
+    detail: dict, meta: dict, image_dir: Path | None = None, *, audit_only=False, assets=None
+) -> dict | None:
+    answers = _answers(detail)
+    if not answers:
+        return None
+    choices, correct_letter = answers
     difficulty = meta.get("difficulty") or ""
     difficulty = _DIFFICULTY_MAP.get(
         str(difficulty).strip().upper(), str(difficulty).strip().lower()
@@ -438,7 +448,7 @@ def _fetch_visual_candidate(row, audit_only):
     if detail is None:
         return None
     source = f"{detail.get('stem') or ''} {detail.get('stimulus') or ''}"
-    had_markup = bool(re.search(r"<(figure|table|svg|img)\b", source, re.I))
+    had_markup = has_visual_markup(source)
     if not had_markup:
         return False, None
     meta = {"external_id": str(external_id)}
