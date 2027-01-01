@@ -34,13 +34,16 @@ on the approved host.
    dashboard, open drill position, reports and figures privately. Verify
    an offline recovery copy of the entire stopped installation. Allow space
    for adoption, staging and retained generations.
-3. Follow [adoption](adoption.md), including preview and explicit ID. Compare
+3. From the serving checkout, with `uv` on PATH, run
+   `uv sync --frozen --extra bank` and activate the environment with
+   `source .venv/bin/activate` for commands in the linked guides.
+   Follow [adoption](adoption.md), including preview and explicit ID. Compare
    the published learner with baseline before new answers. Run
-   `satprep profile create Fresh` for the second learner. Record both full IDs
-   from `satprep profile list`. [Build the clean bank](clean-bank.md) and
+   `uv run --frozen --no-sync satprep profile create Fresh` for the second learner. Record both full IDs
+   from `uv run --frozen --no-sync satprep profile list`. [Build the clean bank](clean-bank.md) and
    [initialize and preview](provision.md) the fresh ID. Require six available
    training items per domain before offering the introduction.
-4. Run `SATPREP_FAMILY=1 uv run satprep serve`. On the host open
+4. Run `SATPREP_FAMILY=1 uv run --frozen --no-sync satprep serve`. On the host open
    `http://127.0.0.1:8765/` and set a private 6–12 digit parent PIN.
    In Parent, assign distinct PINs to the existing IDs. Use separate browser
    profiles. Verify the adopted history, figures and resume link, and the
@@ -107,13 +110,13 @@ Check both clients again after restart.
 Schedule [profile backups](profile-backup.md) and [reports](profile-reports.md)
 per full ID. Verify the first run and retained output for every learner.
 Use [profile sync](../deploy/README.md#keeping-the-corpus-current) with a
-verified source marker and preview. Use `python -m satprep.maintenance` for
+verified source marker and preview. Use `uv run --frozen --no-sync python -m satprep.maintenance` for
 per-ID ingest, repair, analysis and corpus operations. A corpus archive alone
 cannot restore practice history.
 
 The single-user installer, backup job, unscoped CLI and legacy web service
 are blocked by the family flag, household database, nonempty registry or
-profile backup tree. Keep the legacy timer disabled. Use `satprep profile`
+profile backup tree. Keep the legacy timer disabled. Use `uv run --frozen --no-sync satprep profile`
 for stats and practice, and pass `--profile ID` to review, explain and reports.
 Household mode excludes legacy admin, benchmarks, shared KB coaching, direct
 question-bank fetching, unscoped Bluebook audits and CLI remediation.
