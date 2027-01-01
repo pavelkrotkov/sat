@@ -54,7 +54,8 @@ def _install_images(images: Path, assets: dict, rollback: ExitStack) -> None:
 
 def _retired(conn):
     # Unlike a live fetch, refreshing the local bank respects retired questions.
-    excluded_ids = set()
+    conn.execute("CREATE TABLE IF NOT EXISTS retired_bank_ids(external_id TEXT PRIMARY KEY)")
+    excluded_ids = {r[0] for r in conn.execute("SELECT external_id FROM retired_bank_ids")}
     excluded = set()
     for record in conn.execute(
         "SELECT passage, stem, choices_json, source, source_question_number, provenance_json FROM questions WHERE active=0"
@@ -73,11 +74,13 @@ def _import_questions(conn, bank: dict) -> None:
     excluded_ids, excluded = _retired(conn)
     for row in bank["questions"]:
         fp = row["fingerprint"]
-        if (
-            fp in excluded
-            or row["ext_id"] in excluded_ids
-            or fingerprint(row["passage"], row["stem"], []) in excluded
-        ):
+        ext = row["ext_id"]
+        if ext in excluded_ids:
+            continue
+        if fp in excluded or fingerprint(row["passage"], row["stem"], []) in excluded:
+            if ext:
+                # A later release can change the wording after changing the bank ID.
+                conn.execute("INSERT OR IGNORE INTO retired_bank_ids VALUES (?)", (ext,))
             continue
         insert_qbank_row(conn, row, bank["checksum"])
         match = conn.execute(

@@ -203,3 +203,23 @@ def test_retired_external_id_stays_retired_after_content_change(bank, tmp_path):
     provision(learner.profile_id, bank, refresh=True)
     with db_context(learner.db_path) as conn:
         assert not conn.execute("SELECT 1 FROM questions WHERE stem='Revised wording?'").fetchone()
+
+
+def test_retired_alias_survives_later_content_revision(bank, tmp_path):
+    learner = create_profile("A")
+    provision(learner.profile_id, bank)
+    with db_context(learner.db_path) as conn:
+        conn.execute("UPDATE questions SET active=0 WHERE stem='Toy 7?'")
+    source = tmp_path / "source.json"
+    row = json.loads(source.read_text())[2]
+    row["ext_id"] = "alternate"
+    for stem in ("Toy 7?", "Revised wording?"):
+        row["stem"] = stem
+        source.write_text(json.dumps([row]))
+        build_bank(source, bank)
+        provision(learner.profile_id, bank, refresh=True)
+    assert _benchmarks(learner) == {"Toy 8?"}
+    with db_context(learner.db_path) as conn:
+        assert not conn.execute(
+            "SELECT 1 FROM questions WHERE source_question_number='alternate'"
+        ).fetchone()
