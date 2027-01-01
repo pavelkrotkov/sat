@@ -376,13 +376,19 @@ def test_rejected_credential_commit_restores_filesystem(app, parent, monkeypatch
     admin.login(learner.profile_id, "765432")
 
 
+def _overview_entries(page):
+    return {s.get_text(strip=True).split(" · ")[0]: s.get_text() for s in page.select("section")}
+
+
 def test_parent_overview_week_and_access(app, parent, monkeypatch):
     browser, manage = parent
     path = manage + "/overview"
     assert path in browser.visit(manage)
     (learner,) = profiles.list_profiles()
+    browser.visit(manage, 303, nickname="Two", pin="234567")
+    second = next(p for p in profiles.list_profiles() if p.nickname == "Two")
     student = Browser(app)
-    practice = student.login(learner.profile_id, "765432")
+    practice = student.login(second.profile_id, "234567")
     student.visit(path, 403)
     student.visit(practice.replace("/practice/", "/parent/") + "/overview", 403)
     Browser(app).visit(path, 403)
@@ -424,15 +430,28 @@ def test_parent_overview_week_and_access(app, parent, monkeypatch):
                           VALUES (?,?,1,?,?,?)""",
                 (sid, qid, timestamp.isoformat(), elapsed, mode),
             )
-    before = learner.db_path.read_bytes()
-    html = browser.visit(path)
-    assert "Last practice · 2026-03-02 01:06" in html
-    assert "Completed sessions · 1" in html
-    assert "Questions answered · 5" in html
-    assert "14.5 seconds (2 of 5 answers timed)" in html
-    assert "Reviews due now · 1" in html
-    assert learner.db_path.read_bytes() == before
-    assert "One" in student.visit(practice + "/")
+    with db_context(second.db_path) as db:
+        qid = add_question(db)
+        db.execute(
+            """INSERT INTO attempts(session_id,question_id,correct,attempted_at,time_ms,mode)
+               VALUES ('partial',?,1,?,7000,'drill')""",
+            (qid, now.isoformat()),
+        )
+    before = [p.db_path.read_bytes() for p in (learner, second)]
+    page = BeautifulSoup(browser.visit(path), "html.parser")
+    assert page.find("a", href=manage, string="Manage learners")
+    assert page.find("form", action=manage.replace("/parent/", "/logout/"), method="post")
+    entries = _overview_entries(page)
+    assert "Questions answered · 1" in entries["Two"]
+    assert "7.0 seconds (1 of 1 answers timed)" in entries["Two"]
+    first = entries["One"]
+    assert "Last practice · 2026-03-02 01:06" in first
+    assert "Completed sessions · 1" in first
+    assert "Questions answered · 5" in first
+    assert "14.5 seconds (2 of 5 answers timed)" in first
+    assert "Reviews due now · 1" in first
+    assert [p.db_path.read_bytes() for p in (learner, second)] == before
+    assert f"Two · {second.profile_id[-8:]}" in student.visit(practice + "/")
 
 
 def test_overview_distinguishes_unavailable_empty_and_untimed(parent):
@@ -450,7 +469,7 @@ def test_overview_distinguishes_unavailable_empty_and_untimed(parent):
             (qid, clock.utc_now()),
         )
     page = BeautifulSoup(browser.visit(manage + "/overview"), "html.parser")
-    entries = {s.get_text(strip=True).split(" · ")[0]: s.get_text() for s in page.select("section")}
+    entries = _overview_entries(page)
     assert "Activity unavailable" in entries["Missing"]
     assert "Activity unavailable" in entries["Broken"]
     assert not missing.db_path.exists()
