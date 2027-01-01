@@ -36,6 +36,7 @@ _FIELDS = {
 def _text(value, *, optional=False) -> str:
     if not isinstance(value, str) or (not optional and not value.strip()):
         raise ValueError("Expected bank text")
+    value.encode("utf-8")  # SQLite cannot store lone surrogates accepted by JSON.
     return value
 
 
@@ -75,7 +76,13 @@ def _image(name: str, load: Callable[[str], bytes], assets: dict) -> str:
 
 def _table(raw, index: int) -> str:
     raw = _text(raw)
-    for node in BeautifulSoup(raw, "html.parser").find_all(["th", "td", "col"]):
+    if "<?" in raw or "<!" in raw:
+        raise ValueError("Unexpected table markup")
+    table = BeautifulSoup(raw, "html.parser")
+    ids = [th["id"] for th in table.find_all("th") if th.get("id")]
+    if len(set(ids)) != len(ids):
+        raise ValueError("Duplicate bank table header ID")
+    for node in table.find_all(["th", "td", "col"]):
         for attr in ("colspan", "rowspan", "span"):
             if attr in node.attrs and not re.fullmatch(r"[0-9]+", str(node[attr])):
                 raise ValueError("Invalid bank table span")

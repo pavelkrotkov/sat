@@ -108,6 +108,23 @@ def test_reject_personal_metadata_without_publishing(tmp_path, field):
         {"correct": "C"},
         {"skill": "Transitions"},
         {"stem": ""},
+        {"rationale": chr(0xD800)},
+        {
+            "visuals": [
+                {
+                    "kind": "table",
+                    "html": "<table><tr><td>42<?review PRIVATE_SYNTHETIC?></td></tr></table>",
+                }
+            ]
+        },
+        {
+            "visuals": [
+                {
+                    "kind": "table",
+                    "html": '<table><tr><th id="x">A</th><th id="x">B</th><td headers="x">42</td></tr></table>',
+                }
+            ]
+        },
         {"images": ["missing.svg"]},
         {"visuals": [{"kind": "image", "file": "missing.svg"}]},
         {"visuals": [{"kind": "image", "file": "../outside.svg"}]},
