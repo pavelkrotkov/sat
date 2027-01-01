@@ -1,6 +1,7 @@
 """Untimed practice with feedback after each answer."""
 
 import random
+from datetime import datetime
 from pathlib import Path
 
 from .. import ALGO_VERSION
@@ -66,13 +67,14 @@ def _due_reviews(conn, now):
     rows = conn.execute("""
         SELECT qs.question_id, qs.due_at FROM question_state qs
         JOIN attempts a ON a.id=(
-            SELECT MAX(id) FROM attempts WHERE question_id=qs.question_id
+            SELECT MAX(id) FROM attempts WHERE question_id=qs.question_id AND mode!='historical'
         )
         JOIN sessions s ON s.id=a.session_id WHERE s.status='completed'
-          AND a.mode!='historical' AND s.mode!='fresh_benchmark'
-        ORDER BY julianday(qs.due_at), qs.question_id
+          AND s.mode!='fresh_benchmark'
     """)
-    return [r["question_id"] for r in rows if is_due(r, now)]
+    # SQLite julianday rounds to milliseconds, which can change the two oldest reviews.
+    due = [(datetime.fromisoformat(r["due_at"]), r["question_id"]) for r in rows if is_due(r, now)]
+    return [qid for _, qid in sorted(due)]
 
 
 def plan_foundation(conn, images: Path, *, seed=None, now=None) -> list[int]:

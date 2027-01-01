@@ -215,3 +215,18 @@ def test_easy_results_alone_do_not_unlock_hard_work(db, tmp_path):
     assert hard not in plan_foundation(conn, tmp_path)
     record(conn, "medium", {second: 3})
     assert hard in plan_foundation(conn, tmp_path)
+
+
+def test_oldest_due_reviews_survive_later_import_and_submillisecond_ties(db, tmp_path):
+    conn, _ = db
+    reviews = [item(conn, "", i, difficulty="easy") for i in range(4)]
+    for i in range(8):
+        item(conn, "", f"new{i}", difficulty="easy")
+    record(conn, "practice", dict.fromkeys(reviews, 3))
+    when = datetime(2026, 3, 1, tzinfo=UTC)
+    for offset, qid in enumerate(reversed(reviews)):
+        update_after_attempt(conn, qid, 1, 3, now=when + timedelta(microseconds=offset))
+    conn.execute("UPDATE question_state SET due_at='invalid' WHERE question_id=?", (reviews[3],))
+    add_attempt(conn, reviews[2], False, mode="historical")
+    selected = plan_foundation(conn, tmp_path, seed=2, now=when + timedelta(days=5))
+    assert set(selected).intersection(reviews) == {reviews[1], reviews[2]}
