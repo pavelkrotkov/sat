@@ -1,10 +1,15 @@
 {% extends "base.html" %}
 {% block title %}satprep{% endblock %}
 {% block content %}
-{# Leads with what to do next. Corpus counts are a maintenance statistic and
-   have moved to /admin, where the person who cares about them already is. #}
+{% if intro_sid %}
 <section class="next-up stack">
-  <h2>{{ 'Ready when you are' if d.next_action.has_history else 'Start here' }}</h2>
+  <h2>Untimed introduction</h2>
+  <p>Your answers are saved. Pick up where you left off.</p>
+  <a class="btn" href="{{ prefix }}/results/{{ intro_sid }}">Resume</a>
+</section>
+{% else %}
+<section class="next-up stack">
+  <h2>{{ 'Ready when you are' if learner or d.next_action.has_history else 'Start here' }}</h2>
   {% if d.next_action.focus_tag %}
     <p class="lede">Next drill targets <b>{{ d.next_action.focus_tag }}</b> — your weakest reasoning pattern right now.</p>
   {% else %}
@@ -18,6 +23,8 @@
     <p class="muted">Last session {{ d.next_action.last_session_at[:10] }}</p>
   {% endif %}
 </section>
+
+{% endif %}
 
 {% if d.recent_sessions %}
 <section>

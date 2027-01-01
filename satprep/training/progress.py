@@ -10,7 +10,18 @@ from .weakness import compute_weakness
 class SessionProgress:
     ids: list[int]
     next_index: int | None
-    immediate_feedback: bool
+    mode: str
+
+    @property
+    def immediate_feedback(self):
+        return self.mode not in ("fresh_benchmark", "introduction")
+
+
+def open_introduction(conn):
+    row = conn.execute(
+        "SELECT id FROM sessions WHERE mode='introduction' AND status='open'"
+    ).fetchone()
+    return row[0] if row else None
 
 
 def session_progress(conn, session_id: str) -> SessionProgress | None:
@@ -20,16 +31,22 @@ def session_progress(conn, session_id: str) -> SessionProgress | None:
     if row is None:
         return None
     ids = [item["question_id"] for item in json.loads(row["plan_json"])]
-    immediate = row["mode"] != "fresh_benchmark"
+    mode = row["mode"]
     # Older results pages could close a partial drill; it cannot accept more answers.
     if row["status"] == "completed":
-        return SessionProgress(ids, None, immediate)
+        return SessionProgress(ids, None, mode)
+    if mode == "introduction":
+        answered_count = conn.execute(
+            "SELECT json_array_length(answers) FROM onboarding"
+        ).fetchone()[0]
+        pending = None if answered_count in (None, len(ids)) else answered_count
+        return SessionProgress(ids, pending, mode)
     answered = {
         r[0]
         for r in conn.execute("SELECT question_id FROM attempts WHERE session_id=?", (session_id,))
     }
     pending = next((i for i, qid in enumerate(ids) if qid not in answered), None)
-    return SessionProgress(ids, pending, immediate)
+    return SessionProgress(ids, pending, mode)
 
 
 def finish_covered_sessions(conn, session_ids):
