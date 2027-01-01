@@ -179,10 +179,13 @@ def test_question_is_distinct_from_parsed_question():
     assert {"id", "fingerprint", "pool"} <= stored
 
 
-def test_visual_prompts_with_flattened_text_are_excluded_until_restored(db):
+@pytest.mark.parametrize(
+    "prompt", ["According to the graph", "Based on the graph", "As shown in the table"]
+)
+def test_visual_prompts_with_flattened_text_are_excluded_until_restored(db, prompt):
     conn, _ = db
     missing = add_question(conn, passage="A 1 B 2", stem="Which data from the table support it?")
-    graph = add_question(conn, passage="Other", stem="According to the graph, which changed?")
+    graph = add_question(conn, passage="Other", stem=f"{prompt}, which changed?")
     ordinary = add_question(conn, passage="At the table.", stem="What does the table symbolize?")
     assert {q.id for q in iter_active(conn, displayable_only=True)} == {ordinary}
     assert len(list(iter_active(conn))) == 3

@@ -22,8 +22,8 @@ import re
 from dataclasses import dataclass, field
 
 _VISUAL_PROMPT = re.compile(
-    r"\b(?:according to|(?:data|information) (?:from|in)|the text and) the "
-    r"(?:table|graph|chart|scatterplot|diagram|figure)\b",
+    r"\b(?:according to|based on|(?:data|information) (?:from|in)|the text and|shown in) "
+    r"the (?:table|graph|chart|scatterplot|diagram|figure)\b",
     re.IGNORECASE,
 )
 
@@ -84,9 +84,9 @@ class Question:
     def is_displayable(self) -> bool:
         """Bluebook omits options on correctly-answered reviews, so some
         historical questions are statistics-only and can never be shown."""
-        return bool(self.choices) and bool(
-            self.images or self.visuals or not _VISUAL_PROMPT.search(self.stem)
-        )
+        if not self.choices:
+            return False
+        return bool(self.images or self.visuals) or not _VISUAL_PROMPT.search(self.stem)
 
     def choice(self, letter: str) -> Choice | None:
         letter = (letter or "").strip().upper()[:1]

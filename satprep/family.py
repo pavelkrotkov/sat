@@ -262,9 +262,10 @@ def _svg_bytes(path: Path) -> bytes:
     """Legacy HTML exports may repeat the SVG namespace and use HTML-only entities."""
     raw = path.read_bytes()
     namespace = b' xmlns="http://www.w3.org/2000/svg"'
-    start, sep, rest = raw.partition(b">")
-    if start.startswith(b"<svg ") and start.count(namespace) == 2:
-        raw = start.replace(namespace, b"", 1) + sep + rest
+    prefix, root, body = raw.partition(b"<svg ")
+    start, sep, rest = body.partition(b">")
+    if root and (root + start).count(namespace) == 2:
+        raw = prefix + (root + start).replace(namespace, b"", 1) + sep + rest
 
     def numeric(match):
         name = match[1].decode("ascii")
