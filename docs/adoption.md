@@ -32,8 +32,11 @@ base separately. Keep the snapshot offline and private. Do not open its
 database directly. This command does not change service routing.
 
 Verify the adopted workspace directly. Use the profile stats command above,
-compare the attempt count to the original, and check the files under the
-printed target against the retained inventory. The legacy web server still
+compare the attempt count to the original, and check the personal files under
+the printed target against the retained inventory. The adopted database has
+a different checksum because only that copy gains an ownership record and
+history trigger. It is ready for [profile backups](profile-backup.md) without
+a separate enrollment step. The legacy web server still
 reads the original database and global files. It cannot verify adoption.
 Keep profile access disabled until the household rehearsal compares the
 dashboard, open drill, history, reports and figures via the new profile.
