@@ -73,6 +73,7 @@ def practice_plan(conn, workspace, sid, evidence):
         q for q in questions if not q.seen_benchmark and (not focus or q.official_domain == focus)
     ]
     attempted = {r[0] for r in conn.execute("SELECT DISTINCT question_id FROM attempts")}
+    candidates.sort(key=lambda q: q.id)
     random.Random(sid).shuffle(candidates)
     candidates.sort(key=lambda q: q.id in attempted)
     # Cover each domain before filling extra seats from the most plentiful one.
@@ -87,5 +88,5 @@ def practice_plan(conn, workspace, sid, evidence):
     return {"domains": evidence, "focus": focus, "questions": selected}
 
 
-def start_practice(conn, questions):
-    return _save_plan(conn, opaque_id(), "targeted_drill", (q.id for q in questions))
+def start_practice(conn, questions, *, mode="targeted_drill"):
+    return _save_plan(conn, opaque_id(), mode, (q.id for q in questions))

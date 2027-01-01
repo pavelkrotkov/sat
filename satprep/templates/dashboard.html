@@ -2,32 +2,32 @@
 {% block title %}satprep{% endblock %}
 {% block content %}
 <section class="next-up stack">
-{% if intro_sid %}
-  <h2>Untimed introduction</h2>
-  <p>Answers saved. Resume where you left off.</p>
-  <a class="btn" href="{{ prefix }}/results/{{ intro_sid }}">Resume</a>
+{% for sid, state in (paused or {}).items() %}
+  <h2>{{ 'Untimed introduction' if state.mode == 'introduction' else 'Untimed foundation practice' }}</h2>
+  <p>{{ state.saved }} of {{ state.ids|length }} answers saved. Resume at question {{ state.next_index + 1 }}.</p>
+  <a class="btn" href="{{ prefix }}/results/{{ sid }}">{{ 'Resume' if state.mode == 'introduction' else 'Resume foundation practice' }}</a>
 {% else %}
-  <h2>{{ 'Ready when you are' if learner or d.next_action.has_history else 'Start here' }}</h2>
-  {% if learner and d.next_action.has_history and not d.recent_sessions %}
-    <p class="lede">See Progress for your plan or start a drill for untimed practice.</p>
-  {% elif d.next_action.focus_tag %}
-    <p class="lede">Suggested focus · <b>{{ d.next_action.focus_tag|replace('_', ' ') }}</b></p>
+  {% if completed %}
+    <h2>Today’s practice complete</h2>
+    <a class="btn" href="{{ prefix }}/results/{{ completed }}">Review today’s results</a>
+  {% elif plan and plan.questions %}
+    {% set count = plan.questions|length %}
+    <h2>Today’s practice · {{ plan.focus|replace('_', ' ') }}</h2>
+    <p class="lede">{{ count }} question{{ 's' if count != 1 }} · about {{ count * 2 }} minutes · untimed</p>
+    <p>{{ plan.reason }}</p>
+    <form method="post" action="{{ prefix }}/daily">
+      <button class="btn" name="action" value="start">Start today’s practice</button>
+    </form>
   {% else %}
-    <p class="lede">A targeted drill is 12 questions, about 15 minutes.</p>
+    <h2>No practice questions available</h2>
+    <p>Ask for a practice bank refresh or try another drill.</p>
   {% endif %}
-  <div class="btn-row">
-    <a class="btn" href="{{ prefix }}/start{% if d.next_action.focus_tag %}?focus={{ d.next_action.focus_tag }}{% endif %}">Start drill</a>
-    <a class="btn ghost" href="{{ prefix }}/progress">See progress</a>
-  </div>
-  {% if d.next_action.last_session_at %}
-    <p class="muted">Last session {{ d.next_action.last_session_at[:10] }}</p>
-  {% endif %}
-{% endif %}
+{% endfor %}
+<div class="btn-row">
+  <a class="btn ghost" href="{{ prefix }}/start">Start drill with custom settings</a>
+  <a class="btn ghost" href="{{ prefix }}/progress">See progress</a>
+</div>
 </section>
-
-{% if foundation_sid %}
-<a class="btn" href="{{ prefix }}/results/{{ foundation_sid }}">Resume foundation practice</a>
-{% endif %}
 
 {% if d.recent_sessions %}
 <section>

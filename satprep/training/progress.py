@@ -11,6 +11,7 @@ class SessionProgress:
     ids: list[int]
     next_index: int | None
     mode: str
+    saved: int | None = None
 
     @property
     def immediate_feedback(self):
@@ -44,13 +45,13 @@ def session_progress(conn, session_id: str) -> SessionProgress | None:
             "SELECT json_array_length(answers) FROM onboarding"
         ).fetchone()[0]
         pending = None if answered_count in (None, len(ids)) else answered_count
-        return SessionProgress(ids, pending, mode)
+        return SessionProgress(ids, pending, mode, answered_count)
     answered = {
         r[0]
         for r in conn.execute("SELECT question_id FROM attempts WHERE session_id=?", (session_id,))
     }
     pending = next((i for i, qid in enumerate(ids) if qid not in answered), None)
-    return SessionProgress(ids, pending, mode)
+    return SessionProgress(ids, pending, mode, len(answered.intersection(ids)))
 
 
 def finish_covered_sessions(conn, session_ids):

@@ -41,6 +41,7 @@ def check_paused(browser, base, sid, index, learner):
         assert not select_drill(conn, "targeted_drill")["items"]
     browser.app = server.create_app(household=True)
     home = BeautifulSoup(browser.visit(base + "/"), "html.parser")
+    assert f"{index} of 24 answers saved. Resume at question {index + 1}." in home.text
     resume = home.find("a", string="Resume")["href"]
     assert browser.visit(resume, 303) == path
 

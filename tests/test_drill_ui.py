@@ -359,10 +359,12 @@ def test_admin_stays_reachable_without_typing_a_url(live):
 def test_the_dashboard_leads_with_an_action_not_the_corpus_size(live):
     """Corpus counts tell the operator the ingest worked and tell the student
     nothing she can act on. They moved to /admin."""
-    dashboard = (TEMPLATES / "dashboard.html").read_text()
-    head = dashboard.split("{% block content %}", 1)[1][:900]
+    with db_context(live) as conn:
+        dashboard = server_mod.dashboard(None, conn=conn).body.decode()
+    head = dashboard.split("<main>", 1)[1].split("</section>", 1)[0]
 
-    assert "Start drill" in head
+    assert 'action="/daily"' in head
+    assert 'href="/start"' in head
     assert "questions in corpus" not in dashboard
     assert "questions active" in (TEMPLATES / "admin.html").read_text()
 
