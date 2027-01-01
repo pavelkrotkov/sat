@@ -6,6 +6,7 @@ import json
 import re
 import shutil
 import sqlite3
+import stat
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -24,9 +25,13 @@ def _digest(path: Path) -> str:
 def _inventory(roots: dict[str, Path]) -> dict[str, str]:
     files = {}
     for folder, root in roots.items():
-        if root.is_symlink() or (root.exists() and not root.is_dir()):
+        try:
+            mode = root.lstat().st_mode
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(mode):
             raise ProfileError(f"Expected private directory: {root}")
-        pending = list(root.iterdir()) if root.exists() else []
+        pending = list(root.iterdir())
         while pending:
             path = pending.pop()
             if path.is_symlink():
@@ -38,6 +43,13 @@ def _inventory(roots: dict[str, Path]) -> dict[str, str]:
             else:
                 raise ProfileError(f"Unsupported private file: {path}")
     return files
+
+
+def _workspace_inventory(root: Path) -> dict[str, str]:
+    for name in ("reports", "images", "imports", "exports"):
+        if not (root / name).is_dir():
+            raise ProfileError(f"Missing private directory: {name}")
+    return _inventory({"": root})
 
 
 def _check_assets(conn: sqlite3.Connection, files: dict[str, str]) -> None:
@@ -97,7 +109,7 @@ def _stage(source: Path, stage: Workspace, nickname: str, profile_id: str) -> di
     (stage.root / "adopted").write_text(profile_id)
     for name in ("satprep.db", "nickname", "adopted"):
         files[name] = _digest(stage.root / name)
-    if _inventory({"": stage.root}) != files:
+    if _workspace_inventory(stage.root) != files:
         raise ProfileError("Snapshot verification failed.")
     print(f"{attempts} attempts, {len(files)} files including database and profile metadata")
     return files
@@ -135,14 +147,14 @@ def adopt(source: Path, nickname: str, apply: str | None = None) -> Workspace:
         if snapshot.exists():
             if (
                 json.loads((snapshot / "inventory.json").read_text()) != files
-                or _inventory({"": snapshot / "learner"}) != files
+                or _workspace_inventory(snapshot / "learner") != files
             ):
                 raise ProfileError("Snapshot differs. Inspect the failed adoption before retrying.")
         else:
             pending.rename(snapshot)
         candidate = Path(temp) / "profile"
         shutil.copytree(snapshot / "learner", candidate)
-        if _inventory({"": candidate}) != files:
+        if _workspace_inventory(candidate) != files:
             raise ProfileError("Profile verification failed.")
         candidate.rename(target.root)
     return target
@@ -152,7 +164,7 @@ def restore_legacy(destination: Path) -> None:
     """Recover the pre-adoption layout into a new directory, never over live WAL files."""
     snapshot = config.DATA_DIR / "legacy-adoption"
     learner = snapshot / "learner"
-    if _inventory({"": learner}) != json.loads((snapshot / "inventory.json").read_text()):
+    if _workspace_inventory(learner) != json.loads((snapshot / "inventory.json").read_text()):
         raise ProfileError("Snapshot verification failed.")
     destination.mkdir(mode=0o700)
     data = destination / "data"

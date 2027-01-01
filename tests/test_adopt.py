@@ -137,6 +137,15 @@ def test_failed_publication_keeps_legacy_and_snapshot(legacy, monkeypatch):
     monkeypatch.setattr(Path, "rename", original)
     with pytest.raises(profiles.ProfileError, match="Snapshot differs"):
         adopt(config.DB_PATH, "Other", "d" * 32)
+    empty = config.DATA_DIR / "legacy-adoption/learner/exports"
+    empty.rmdir()
+    with pytest.raises(profiles.ProfileError, match="exports"):
+        adopt(config.DB_PATH, "Twin", "c" * 32)
+    with pytest.raises(profiles.ProfileError, match="exports"):
+        restore_legacy(config.DATA_DIR / "recovered")
+    assert not (config.DATA_DIR / "recovered").exists()
+    assert not profiles.list_profiles()
+    empty.mkdir()
     result = adopt(config.DB_PATH, "Twin", "c" * 32)
     assert profiles.resolve_profile("c" * 32) == result
     with (
@@ -160,18 +169,20 @@ def test_missing_or_blank_source_cannot_be_adopted(tmp_path, monkeypatch):
     assert not (tmp_path / "profiles").exists()
 
 
-def test_unreadable_directory_aborts_before_publication(legacy, monkeypatch):
+@pytest.mark.parametrize("operation", ["lstat", "iterdir"])
+def test_unreadable_directory_aborts_before_publication(legacy, monkeypatch, operation):
     private = config.IMPORT_DIR / "private"
     private.mkdir()
     (private / "history.json").write_text("{}")
-    original = Path.iterdir
+    original = getattr(Path, operation)
+    blocked = config.IMPORT_DIR if operation == "lstat" else private
 
     def denied(path):
-        if path == private:
+        if path == blocked:
             raise PermissionError(path)
         return original(path)
 
-    monkeypatch.setattr(Path, "iterdir", denied)
+    monkeypatch.setattr(Path, operation, denied)
     with pytest.raises(PermissionError):
         adopt(config.DB_PATH, "Example", "a" * 32)
     assert not (config.DATA_DIR / "legacy-adoption").exists()
