@@ -115,6 +115,20 @@ def _stage(source: Path, stage: Workspace, nickname: str, profile_id: str) -> di
     return files
 
 
+def _already_adopted(registry: Path) -> bool:
+    try:
+        entries = list(registry.iterdir())
+    except FileNotFoundError:
+        return False
+    for entry in entries:
+        try:
+            (entry / "adopted").lstat()
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        return True
+    return False
+
+
 def adopt(source: Path, nickname: str, apply: str | None = None) -> Workspace:
     if source != config.DB_PATH or source.is_symlink() or not source.is_file():
         raise ProfileError(f"Confirm this installation's serving database: {config.DB_PATH}")
@@ -125,7 +139,7 @@ def adopt(source: Path, nickname: str, apply: str | None = None) -> Workspace:
     registry = source.parent / "profiles"
     target = Workspace(registry / profile_id)
     print(f"Source {source}\nSnapshot {snapshot}\nTarget {target.root}")
-    if target.root.exists() or any(registry.glob("*/adopted")):
+    if target.root.exists() or _already_adopted(registry):
         raise ProfileError("Adoption or target already exists. Inspect before continuing.")
 
     # backup() needs a separate reader while the reservation excludes competing writers.
@@ -143,19 +157,20 @@ def adopt(source: Path, nickname: str, apply: str | None = None) -> Workspace:
             print(f"Dry run only. To publish, repeat with --apply {profile_id}")
             return target
         registry.mkdir(exist_ok=True)
-        (pending / "inventory.json").write_text(json.dumps(files, sort_keys=True))
         if snapshot.exists():
             if (
                 json.loads((snapshot / "inventory.json").read_text()) != files
                 or _workspace_inventory(snapshot / "learner") != files
             ):
                 raise ProfileError("Snapshot differs. Inspect the failed adoption before retrying.")
+            candidate = stage.root
         else:
+            (pending / "inventory.json").write_text(json.dumps(files, sort_keys=True))
             pending.rename(snapshot)
-        candidate = Path(temp) / "profile"
-        shutil.copytree(snapshot / "learner", candidate)
-        if _workspace_inventory(candidate) != files:
-            raise ProfileError("Profile verification failed.")
+            candidate = Path(temp) / "profile"
+            shutil.copytree(snapshot / "learner", candidate)
+            if _workspace_inventory(candidate) != files:
+                raise ProfileError("Profile verification failed.")
         candidate.rename(target.root)
     return target
 

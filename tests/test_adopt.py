@@ -146,6 +146,11 @@ def test_failed_publication_keeps_legacy_and_snapshot(legacy, monkeypatch):
     assert not (config.DATA_DIR / "recovered").exists()
     assert not profiles.list_profiles()
     empty.mkdir()
+
+    def no_space_for_third_copy(*args, **kwargs):
+        raise OSError("out of space")
+
+    monkeypatch.setattr("shutil.copytree", no_space_for_third_copy)
     result = adopt(config.DB_PATH, "Twin", "c" * 32)
     assert profiles.resolve_profile("c" * 32) == result
     with (
@@ -187,3 +192,25 @@ def test_unreadable_directory_aborts_before_publication(legacy, monkeypatch, ope
         adopt(config.DB_PATH, "Example", "a" * 32)
     assert not (config.DATA_DIR / "legacy-adoption").exists()
     assert not profiles.list_profiles()
+
+
+@pytest.mark.parametrize("operation", ["iterdir", "lstat"])
+def test_unreadable_registry_blocks_duplicate_adoption_without_snapshot(
+    legacy, monkeypatch, operation
+):
+    existing = adopt(config.DB_PATH, "Example", "a" * 32)
+    (config.DATA_DIR / "legacy-adoption").rename(config.DATA_DIR / "offline")
+    original = getattr(Path, operation)
+    blocked = existing.root.parent if operation == "iterdir" else existing.root / "adopted"
+
+    def denied(path):
+        if path == blocked:
+            raise PermissionError(path)
+        return original(path)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, operation, denied)
+        with pytest.raises(PermissionError):
+            adopt(config.DB_PATH, "Other", "b" * 32)
+    assert profiles.list_profiles() == [existing]
+    assert not (config.DATA_DIR / "legacy-adoption").exists()
