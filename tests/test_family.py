@@ -830,5 +830,11 @@ def test_parent_suggestion_checks_available_questions(app, parent):
     assert suggestion in student.visit(base + "/start")
     assert suggestion in browser.visit(path)
     with db_context(profile.db_path) as db:
+        db.execute(
+            "UPDATE questions SET active=0 WHERE official_domain=?", (config.OFFICIAL_DOMAINS[0],)
+        )
+    assert suggestion not in browser.visit(path)
+    assert suggestion not in student.visit(base + "/start")
+    with db_context(profile.db_path) as db:
         db.execute("UPDATE questions SET active=0")
     assert "Add easy or medium questions" in browser.visit(path)

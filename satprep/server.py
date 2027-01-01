@@ -145,7 +145,7 @@ def start_drill(request: Request, conn=Conn):
         {
             "foundation_sid": open_session(conn, "foundation"),
             "foundation_size": foundation.SIZE,
-            "suggestion": foundation.recommendation(conn),
+            "suggestion": foundation.recommendation(conn, _practice_images(request)),
             "foundation_count": len(foundation.plan_foundation(conn, images)),
             "weak_tags": weak_tags,
             "reasoning_tags": sorted(REASONING_TAGS),
@@ -357,7 +357,9 @@ def results(request: Request, sid: str, conn=Conn):
             "summary": summary,
             "sid": sid,
             "comparison": comparison,
-            "suggestion": foundation.recommendation(conn) if state.mode == "foundation" else None,
+            "suggestion": foundation.recommendation(conn, _practice_images(request))
+            if state.mode == "foundation"
+            else None,
         },
     )
 

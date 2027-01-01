@@ -44,8 +44,22 @@ def _progression(conn):
     return support, stretch
 
 
-def recommendation(conn) -> str:
+def _available(conn, images: Path):
+    reserved = reserved_intro_ids(conn)
+    for q in usable_questions(conn, images, pools_for("targeted_drill")):
+        if q.id not in reserved and not q.seen_benchmark:
+            yield q
+
+
+def recommendation(conn, images: Path) -> str:
     support, stretch = _progression(conn)
+    if support:
+        eligible = {
+            q.official_domain
+            for q in _available(conn, images)
+            if q.difficulty in ("easy", "medium")
+        }
+        support = [domain for domain in support if domain in eligible]
     if support:
         return (
             f"Keep practicing foundations in {support[0]}. You missed at least two of "
@@ -78,14 +92,11 @@ def _due_reviews(conn, now):
 
 
 def plan_foundation(conn, images: Path, *, seed=None, now=None) -> list[int]:
-    reserved = reserved_intro_ids(conn)
     support, stretch = _progression(conn)
     attempts = dict(conn.execute("SELECT question_id, COUNT(*) FROM attempts GROUP BY question_id"))
     easy, medium, hard, unknown = [], [], [], []
     domains = {}
-    for q in usable_questions(conn, images, pools_for("targeted_drill")):
-        if q.id in reserved or q.seen_benchmark:
-            continue
+    for q in _available(conn, images):
         domains[q.id] = q.official_domain
         group = {"easy": easy, "medium": medium, "hard": hard}.get(q.difficulty, unknown)
         group.append(q.id)

@@ -166,11 +166,11 @@ def test_progression_requires_distinct_completed_evidence_and_can_recover(db, tm
     assert selected() == {*ids, unknown}
     conn.execute("UPDATE sessions SET status='completed' WHERE id='sixth'")
     assert selected() == {*ids, *hard}
-    assert recommendation(conn).startswith("Try a targeted drill")
+    assert recommendation(conn, tmp_path).startswith("Try a targeted drill")
     record(conn, "guess", {ids[0]: 1})
     assert selected() == {*ids, unknown}
     record(conn, "miss", {ids[1]: -3})
-    assert domain in recommendation(conn) and "missed" in recommendation(conn)
+    assert domain in recommendation(conn, tmp_path) and "missed" in recommendation(conn, tmp_path)
     record(conn, "recovery", {ids[0]: 3, ids[1]: 3})
     assert selected() == {*ids, *hard}
 

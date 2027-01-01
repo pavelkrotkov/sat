@@ -118,7 +118,7 @@ def _suggestion(profile, db, intro_plan, review_first):
         return "Add easy or medium questions and refresh the practice bank for foundation practice."
     if review_first:
         return "Review the questions due now."
-    return foundation.recommendation(db)
+    return foundation.recommendation(db, images)
 
 
 def detail(profile, db):
