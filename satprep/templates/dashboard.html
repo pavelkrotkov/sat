@@ -26,6 +26,10 @@
 
 {% endif %}
 
+{% if foundation_sid %}
+<a class="btn" href="{{ prefix }}/results/{{ foundation_sid }}">Resume foundation practice</a>
+{% endif %}
+
 {% if d.recent_sessions %}
 <section>
   <h2>Recent sessions</h2>

@@ -27,9 +27,9 @@ from .config import REASONING_TAGS
 from .corpus.questions import load as load_question
 from .corpus.tags import all_tags_with_origin, set_manual, suppress
 from .db import db_context
-from .training import onboarding
+from .training import foundation, onboarding
 from .training.introduction import PER_DOMAIN, plan_introduction
-from .training.progress import open_introduction, session_progress
+from .training.progress import open_session, session_progress
 from .training.sessions import (
     answer_feedback,
     complete_session,
@@ -98,9 +98,15 @@ def dashboard(request: Request, conn=Conn):
         return templates.TemplateResponse(
             request, "introduction.html", {"preview": preview, "required": PER_DOMAIN}
         )
-    sid = open_introduction(conn) if workspace else None
+    sid = open_session(conn, "introduction") if workspace else None
     return templates.TemplateResponse(
-        request, "dashboard.html", {"d": full_dashboard(conn), "intro_sid": sid}
+        request,
+        "dashboard.html",
+        {
+            "d": full_dashboard(conn),
+            "intro_sid": sid,
+            "foundation_sid": open_session(conn, "foundation"),
+        },
     )
 
 
@@ -127,6 +133,7 @@ def introduction(
 
 @practice.get("/start", response_class=HTMLResponse)
 def start_drill(request: Request, conn=Conn):
+    images = _practice_images(request)
     focus = request.query_params.get("focus") or ""
     weak_tags = list(cached_profile(conn, "tag"))[:12]
     counts = dict(
@@ -136,12 +143,20 @@ def start_drill(request: Request, conn=Conn):
         request,
         "start.html",
         {
+            "foundation_sid": open_session(conn, "foundation"),
+            "foundation_size": foundation.SIZE,
+            "foundation_count": len(foundation.plan_foundation(conn, images)),
             "weak_tags": weak_tags,
             "reasoning_tags": sorted(REASONING_TAGS),
             "pool_counts": counts,
             "focus": focus,
         },
     )
+
+
+def _practice_images(request):
+    workspace = _context(request)["learner"]
+    return workspace.root / "images" if workspace else config.IMAGES_DIR
 
 
 def _require_visible(workspace, images, visuals):
@@ -161,6 +176,12 @@ def begin(
     focus_tag: str = Form(""),
     conn=Conn,
 ):
+    if mode == "foundation":
+        sid = foundation.start(conn, _practice_images(request))
+        if not sid:
+            raise HTTPException(409, "Add easy or medium practice questions first.")
+        _commit(conn)
+        return RedirectResponse(f"/results/{sid}", status_code=303)
     household = request and hasattr(request.state, "workspace")
     if household and mode not in ("targeted_drill", "error_clinic", "transfer_drill", "hard_mixed"):
         raise HTTPException(400, "Choose a practice mode.")
@@ -200,7 +221,7 @@ def question(request: Request, sid: str, idx: int, conn=Conn):
         "question.html",
         {
             "q": q,
-            "untimed": state.mode == "introduction",
+            "untimed": state.mode in ("introduction", "foundation"),
             "sid": sid,
             "idx": idx,
             "total": len(state.ids),
@@ -272,6 +293,7 @@ def feedback(request: Request, sid: str, idx: int, conn=Conn):
         request,
         "feedback.html",
         {
+            "foundation": state.mode == "foundation",
             "fb": payload,
             "sid": sid,
             "idx": idx,
