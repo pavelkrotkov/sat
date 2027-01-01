@@ -51,6 +51,16 @@
 </section>
 {% endif %}
 
+{% if suggestion %}
+<section>
+  <h2>What to try next</h2>
+  <p>{{ suggestion }}</p>
+  <form method="post" action="{{ prefix }}/begin" class="btn-row">
+    <button class="btn" name="mode" value="foundation">Continue foundations</button>
+    <button class="btn ghost" name="mode" value="targeted_drill">Try a targeted drill</button>
+  </form>
+</section>
+{% endif %}
 <p class="muted">The weakness profile has been updated with this session.</p>
 <div class="btn-row">
   <a class="btn" href="{{ prefix }}/review/{{ sid }}">Review mistakes</a>
