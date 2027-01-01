@@ -718,8 +718,14 @@ def test_parent_detail_and_report_scope(parent):
         assert page.find("form", action=manage.replace("parent", "logout"))
         assert "/practice/" not in browser.html
         assert f"Domain {profile.nickname}" in page.text
-        assert "Untimed introduction" in page.text
-        trend = page.find("th", string="Fresh benchmark").parent
+        intro = page.find("h2", string="Untimed introduction").find_next("table")
+        assert intro.select_one("tbody td").text == "1/1"
+        trends = page.find("h2", string="Practice trends").find_next("table")
+        assert sorted(h.text for h in trends.select("tbody th")) == [
+            "Foundation",
+            "Fresh benchmark",
+        ]
+        trend = trends.find("th", string="Fresh benchmark").parent
         latest, prior = [cell.text for cell in trend.select("td")]
         if profile.nickname == "One":
             assert latest == "1/1 (100.0%)" and prior == "0.0% (1 session, 1 answer)"
@@ -754,7 +760,7 @@ def test_parent_detail_and_report_revoke_old_links(parent):
         browser.visit(url.replace(manage, learner.replace("practice", "parent")), 403)
 
 
-def test_parent_detail_new_imported_and_wrong_owner(parent):
+def test_parent_detail_new_and_imported_only(parent):
     browser, manage = parent
     (profile,) = profiles.list_profiles()
     path = manage + "/overview/" + profile.profile_id
@@ -771,7 +777,26 @@ def test_parent_detail_new_imported_and_wrong_owner(parent):
     assert "No completed practice sessions" in page
     assert "Review the questions due now" in page
     assert "Start with the untimed introduction" not in page
+
+
+def test_parent_detail_and_registered_report_recheck_owner(parent):
+    browser, manage = parent
+    (profile,) = profiles.list_profiles()
+    _progress_data(profile, improved=True)
+    path = manage + "/overview/" + profile.profile_id
+    report = path + "/reports/same.html"
+    assert report in browser.visit(path)
+    assert browser.visit(report) == profile.nickname
     with db_context(profile.db_path) as db:
         db.execute("UPDATE profile_owner SET profile_id='someone-else'")
     browser.visit(path, 404)
-    browser.visit(path + "/reports/same.html", 404)
+    browser.visit(report, 404)
+
+
+def test_parent_detail_does_not_hide_query_errors(parent):
+    browser, manage = parent
+    (profile,) = profiles.list_profiles()
+    with db_context(profile.db_path) as db:
+        db.execute("ALTER TABLE sessions RENAME TO obsolete_sessions")
+    with pytest.raises(sqlite3.OperationalError, match="no such table: sessions"):
+        browser.visit(manage + "/overview/" + profile.profile_id)

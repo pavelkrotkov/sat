@@ -4,7 +4,7 @@ import hashlib
 import re
 import secrets
 import sqlite3
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from time import time
 
@@ -252,11 +252,12 @@ def parent_overview(request: Request, scope: str):
 @contextmanager
 def _parent_snapshot(request, scope, profile_id):
     _authorize(request, scope, parent=True)
-    try:
-        with activity.snapshot(profile_id) as snapshot:
-            yield snapshot
-    except (profiles.ProfileError, OSError, sqlite3.DatabaseError) as exc:
-        raise HTTPException(404, "Profile unavailable.") from exc
+    with ExitStack() as stack:
+        try:
+            snapshot = stack.enter_context(activity.snapshot(profile_id))
+        except (profiles.ProfileError, OSError, sqlite3.DatabaseError) as exc:
+            raise HTTPException(404, "Profile unavailable.") from exc
+        yield snapshot
 
 
 @router.get("/parent/{scope}/overview/{profile_id}")
