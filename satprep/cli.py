@@ -168,7 +168,7 @@ def _profile_mode(args) -> bool:
 
 def _practice_db(args):
     if _profile_mode(args):
-        return db_context(profiles.resolve_profile(args.profile_id).db_path)
+        return db_context(profiles.maintenance_target(args.profile_id).db_path)
     return db_context()
 
 
@@ -705,6 +705,7 @@ def cmd_serve(args) -> None:
         print(notice, file=sys.stderr)
     uvicorn.run(
         "satprep.server:app",
+        factory=True,
         host=host,
         port=args.port,
         reload=False,
@@ -746,7 +747,7 @@ def _profile_options(parser: argparse.ArgumentParser) -> None:
 
 
 def cmd_introduction(args) -> None:
-    workspace = profiles.resolve_profile(args.profile_id)
+    workspace = profiles.maintenance_target(args.profile_id)
     with db_context(workspace.db_path) as conn:
         plan = plan_introduction(conn, workspace.root / "images", seed=args.seed)
     if plan.question_ids:
@@ -771,7 +772,7 @@ def cmd_profile(args) -> None:
     elif args.operation == "create":
         print(profiles.create_profile(args.nickname).profile_id)
     else:
-        profiles.resolve_profile(args.profile_id).rename(args.nickname)
+        profiles.maintenance_target(args.profile_id).rename(args.nickname)
 
 
 def _review_options(rv: argparse.ArgumentParser) -> None:
@@ -946,6 +947,13 @@ def main(argv=None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        scoped = args.cmd in {"profile", "review", "explain"}
+        family_server = args.cmd == "serve" and os.getenv("SATPREP_FAMILY") == "1"
+        if not (scoped or family_server) and config.legacy_disabled():
+            parser.error(
+                "Single-user command disabled. Use satprep profile, satprep.maintenance "
+                "or SATPREP_FAMILY=1 satprep serve."
+            )
         args.func(args)
     except profiles.ProfileError as exc:
         parser.error(str(exc))

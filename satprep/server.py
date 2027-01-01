@@ -635,6 +635,8 @@ def create_app(*, household: bool):
         app = family.create_app(practice, templates)
         app.dependency_overrides[get_conn] = family.learner_conn
     else:
+        if config.legacy_disabled():
+            raise RuntimeError("Single-user service disabled. Set SATPREP_FAMILY=1.")
         app = FastAPI(title="satprep", docs_url=None, redoc_url=None)
         app.include_router(practice)
         app.include_router(legacy)
@@ -649,4 +651,5 @@ def create_app(*, household: bool):
     return app
 
 
-app = create_app(household=os.getenv("SATPREP_FAMILY") == "1")
+def app():
+    return create_app(household=os.getenv("SATPREP_FAMILY") == "1")

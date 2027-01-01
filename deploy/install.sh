@@ -10,6 +10,7 @@
 set -euo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+source "$REPO/deploy/legacy-only"
 BIND="${SATPREP_BIND:-0.0.0.0}"
 PORT="${SATPREP_PORT:-8765}"
 RUN_AS="${SATPREP_SERVICE_USER:-${SUDO_USER:-$USER}}"

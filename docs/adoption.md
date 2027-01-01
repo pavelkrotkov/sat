@@ -36,8 +36,8 @@ compare the attempt count to the original, and check the personal files under
 the printed target against the retained inventory. The adopted database has
 a different checksum because only that copy gains an ownership record and
 history trigger. It is ready for [profile backups](profile-backup.md) without
-a separate enrollment step. The legacy web server still
-reads the original database and global files. It cannot verify adoption.
+a separate enrollment step. Publishing a profile blocks single-user startup in this checkout.
+Follow the [rollout checklist](rollout.md) for household verification.
 Keep profile access disabled until the household rehearsal compares the
 dashboard, open drill, history, reports and figures via the new profile.
 
@@ -49,7 +49,8 @@ at the target blocks publication. Never remove a snapshot to bypass the guard.
 
 ## Rollback before new practice
 
-Stop profile access. Resume the unchanged single-user installation. To
+Stop profile access. Resume the unchanged single-user installation in a separate
+checkout without a registry or household credentials. To
 rehearse recovery even if the original is unavailable, run from the checkout
 holding the snapshot with a **new**, unused destination
 

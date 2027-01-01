@@ -6,6 +6,7 @@ failure modes worth catching here are cheap: a shell script that does not
 parse, and a placeholder that install.sh does not know how to substitute.
 """
 
+import os
 import pathlib
 import re
 import subprocess
@@ -206,3 +207,69 @@ def test_remote_paths_are_not_expanded_by_the_local_shell():
         for line in _code(path).splitlines():
             if "$SATPREP_HOST:" in line or "$TARGET" in line:
                 assert "$HOME" not in line, f"{path.name}: {line.strip()}"
+
+
+@pytest.mark.parametrize("marker", ["flag", "registry"])
+def test_legacy_units_refuse_household_before_install_or_rotation(tmp_path, monkeypatch, marker):
+    import shutil
+
+    shutil.copytree(DEPLOY, tmp_path / "deploy")
+    package = tmp_path / "satprep"
+    package.mkdir()
+    for name in ("__init__.py", "config.py"):
+        shutil.copyfile(DEPLOY.parent / "satprep" / name, package / name)
+    if marker == "registry":
+        (tmp_path / "data/profiles" / ("b" * 32)).mkdir(parents=True)
+    else:
+        monkeypatch.setenv("SATPREP_FAMILY", "1")
+    dest = tmp_path / "backups"
+    dest.mkdir()
+    saved = dest / "satprep-previous.db.gz"
+    saved.write_bytes(b"retained")
+    monkeypatch.setenv("SATPREP_BACKUP_KEEP", "0")
+    # Never reach privileged installer actions if the guard regresses under root CI.
+    fake_id = tmp_path / "id"
+    fake_id.write_text("#!/bin/sh\necho 1000\n")
+    fake_id.chmod(0o755)
+
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    for script in ("install.sh", "backup.sh"):
+        result = subprocess.run(
+            ["bash", tmp_path / "deploy" / script], capture_output=True, text=True
+        )
+        assert result.returncode and "Single-user deployment disabled" in result.stderr
+    assert saved.read_bytes() == b"retained"
+    assert not (tmp_path / "data/satprep.db").exists()
+
+
+def test_rendered_service_requires_explicit_household_mode(tmp_path, monkeypatch):
+    import shlex
+    import sys
+    from unittest.mock import Mock
+
+    from test_family import Browser
+
+    from satprep import cli, config, server
+
+    monkeypatch.setattr(config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(config, "DB_PATH", tmp_path / "satprep.db")
+    (tmp_path / "family.db").touch()
+    uvicorn = Mock()
+    monkeypatch.setitem(sys.modules, "uvicorn", uvicorn)
+    unit = (DEPLOY / "satprep.service").read_text()
+    command = re.search(r"^ExecStart=(.*)$", unit, re.MULTILINE).group(1)
+    words = shlex.split(command.replace("__HOST__", "127.0.0.1").replace("__PORT__", "9876"))
+    args = words[words.index("satprep") + 1 :]
+    monkeypatch.delenv("SATPREP_FAMILY", raising=False)
+    with pytest.raises(SystemExit):
+        cli.main(args)
+    uvicorn.run.assert_not_called()
+    with pytest.raises(RuntimeError, match="SATPREP_FAMILY"):
+        server.app()
+    monkeypatch.setenv("SATPREP_FAMILY", "1")
+    cli.main(args)
+    uvicorn.run.assert_called_once_with(
+        "satprep.server:app", factory=True, host="127.0.0.1", port=9876, reload=False
+    )
+    assert "Parent PIN" in Browser(server.app()).visit("/")
+    assert not (tmp_path / "satprep.db").exists()

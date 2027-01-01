@@ -2,6 +2,9 @@
 Description=satprep nightly backup
 Documentation=https://github.com/pavelkrotkov/sat/blob/main/deploy/README.md
 
+ConditionDirectoryNotEmpty=!__DIR__/data/profiles
+ConditionPathExists=!__DIR__/data/family.db
+
 [Service]
 Type=oneshot
 User=__USER__

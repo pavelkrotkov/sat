@@ -55,6 +55,7 @@ and model settings.
 
 ## Household rehearsal
 
+Follow the [trusted-network rollout checklist](docs/rollout.md) before cutover.
 Family access is off by default. For a synthetic rehearsal, run
 `SATPREP_FAMILY=1 uv run satprep serve` and open `http://127.0.0.1:8765/`
 on the host to set the first parent PIN. Sign in as Parent to add a learner,

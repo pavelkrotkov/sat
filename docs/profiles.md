@@ -1,6 +1,7 @@
 # Local learner workspaces
 
-Use the experimental `profile` command to opt in for one invocation.
+Creating a profile disables single-user commands in this checkout.
+Read the [rollout checklist](rollout.md) before creating one.
 
 ```sh
 id=$(satprep profile create "Example")
@@ -20,6 +21,6 @@ registered directory contains a `nickname` file, `satprep.db` and private
 repeat. Use the full ID printed by create or list. Renaming changes only the
 nickname file. Keep the entire directory private.
 
-There is no current learner setting. Commands outside `profile`, including
-`ingest` and `serve`, retain their legacy behavior. Profile IDs select local
-workspaces and provide no authentication.
+There is no current learner setting. Profile IDs select local workspaces and
+provide no authentication. Use the household server with a separate PIN for
+each learner on a trusted network.

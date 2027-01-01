@@ -80,6 +80,12 @@ for profile_id in sys.argv[2:]:
                 assert bool(conn.execute(f"SELECT 1 FROM {table}").fetchone()) == active
             assert bool(conn.execute("SELECT due_at FROM question_state").fetchone()[0]) == active
     assert not (registry / "legacy.db").exists()
+    with pytest.raises(SystemExit):
+        cli.main(["stats"])
+    assert not (registry / "legacy.db").exists()
+
+
+def test_single_user_stats_without_registry(registry, capsys):
     cli.main(["stats"])
     assert '"attempts_total": 0' in capsys.readouterr().out
     assert (registry / "legacy.db").is_file()
@@ -188,3 +194,59 @@ def test_hard_linked_database_rejected_for_both_learners(registry, monkeypatch):
     for workspace in (first, second):
         with pytest.raises(SystemExit):
             cli.main(["profile", "drill", workspace.profile_id])
+
+
+@pytest.mark.parametrize(
+    "marker", ["flag", "family.db", "profiles", "incomplete", "profile-backups"]
+)
+def test_no_legacy_fallback_before_dispatch(registry, monkeypatch, marker):
+    from satprep import reports, server
+
+    if marker == "flag":
+        monkeypatch.setenv("SATPREP_FAMILY", "1")
+    elif marker == "incomplete":
+        (registry / "profiles" / ("a" * 32)).mkdir(parents=True)
+    else:
+        (registry / marker).touch()
+    forbid_sqlite(monkeypatch)
+    commands = [
+        "ingest",
+        "repair-bluebook",
+        "audit-bluebook",
+        "analyze",
+        "drill",
+        "benchmark",
+        "fetch-qbank",
+        "restore",
+        "stats",
+        "remediate",
+        "export",
+        "review list",
+        "explain --question-id 1",
+    ]
+    if marker != "flag":
+        commands.append("serve")
+    for command in commands:
+        with pytest.raises(SystemExit) as exc:
+            cli.main(command.split())
+        assert exc.value.code == 2
+    with pytest.raises(SystemExit):
+        reports.cli_main([])
+    with pytest.raises(RuntimeError, match="SATPREP_FAMILY"):
+        server.create_app(household=False)
+    assert not config.DB_PATH.exists()
+
+
+@pytest.mark.parametrize("operation", ["stats", "introduction", "drill", "rename"])
+def test_profile_command_refuses_ambiguous_database(registry, operation):
+    learner = profiles.create_profile("Original")
+    with db_context(learner.db_path) as conn:
+        conn.execute("INSERT INTO profile_owner VALUES ('other', 0)")
+    before = learner.db_path.read_bytes()
+    args = ["profile", operation, learner.profile_id]
+    if operation == "rename":
+        args.append("Changed")
+    with pytest.raises(SystemExit):
+        cli.main(args)
+    assert learner.nickname == "Original"
+    assert learner.db_path.read_bytes() == before
