@@ -774,74 +774,7 @@ def cmd_profile(args) -> None:
         profiles.resolve_profile(args.profile_id).rename(args.nickname)
 
 
-def build_parser() -> argparse.ArgumentParser:
-    p = argparse.ArgumentParser(
-        prog="satprep", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
-    )
-    sub = p.add_subparsers(dest="cmd", required=True)
-
-    sp = sub.add_parser("ingest", help="rebuild corpus from raw sources (idempotent)")
-    sp.set_defaults(func=cmd_ingest)
-
-    sp = sub.add_parser(
-        "repair-bluebook",
-        help="reconcile historical Bluebook rows from snapshots (issue #49; idempotent)",
-    )
-    sp.set_defaults(func=cmd_repair_bluebook)
-
-    sp = sub.add_parser(
-        "audit-bluebook",
-        help="audit Bluebook history against acceptance gates (issue #49; read-only)",
-    )
-    sp.set_defaults(func=cmd_audit_bluebook)
-
-    sp = sub.add_parser("analyze", help="compute weakness profile")
-    sp.set_defaults(func=cmd_analyze)
-
-    _drill_options(sub.add_parser("drill", help="run a drill in the terminal"))
-    _profile_options(sub.add_parser("profile", help="manage or practice in isolated workspaces"))
-
-    sp = sub.add_parser("benchmark", help="protected fresh-question benchmark")
-    sp.add_argument("--count", type=int, default=8)
-    sp.add_argument("--seed", default=None)
-    sp.set_defaults(func=cmd_benchmark)
-
-    sp = sub.add_parser(
-        "fetch-qbank", help="ingest official College Board Educator Question Bank (public API)"
-    )
-    sp.add_argument("--hard-only", action="store_true", help="only import items CB marks Hard")
-    sp.add_argument("--domains", default="", help="comma list, e.g. INI,CAS (default all R&W)")
-    sp.add_argument("--limit", type=int, default=0, help="cap number fetched (0 = all)")
-    sp.add_argument("--sleep", type=float, default=0.25, help="politeness delay seconds")
-    sp.add_argument(
-        "--full-sweep",
-        action="store_true",
-        help="backfill visuals on ALL imageless bank rows, not just stems that name a figure/table",
-    )
-    sp.add_argument(
-        "--audit-visuals",
-        action="store_true",
-        help="run the visual backfill sweep read-only and report "
-        "what would change (issue #46 audit); no rows written",
-    )
-    sp.set_defaults(func=cmd_fetch_qbank)
-
-    sp = sub.add_parser("export", help="write the JSONL corpus archive")
-    sp.add_argument("--out", default=None)
-    sp.set_defaults(func=cmd_export)
-
-    sp = sub.add_parser("explain", help="KB-aware error explanation for a question")
-    sp.add_argument("--question-id", type=int, required=True, help="questions.id to explain")
-    sp.add_argument(
-        "--student-letter",
-        default=None,
-        help="override the student's chosen letter; defaults "
-        "to the most recent wrong attempt on this question",
-    )
-    report_target.add_profile_option(sp)
-    sp.set_defaults(func=cmd_explain)
-
-    rv = sub.add_parser("review", help="manage student question reviews")
+def _review_options(rv: argparse.ArgumentParser) -> None:
     report_target.add_profile_option(rv)
     rv_sub = rv.add_subparsers(dest="review_cmd", required=True)
 
@@ -904,6 +837,80 @@ def build_parser() -> argparse.ArgumentParser:
     rsp = rv_sub.add_parser("deletions", help="list review-deletion tombstones (PR-44 audit log)")
     rsp.add_argument("--question-id", type=int, default=None, help="filter to a single question_id")
     rsp.set_defaults(func=cmd_review_deletions)
+
+
+def _fetch_options(sub) -> None:
+    sp = sub.add_parser(
+        "fetch-qbank", help="ingest official College Board Educator Question Bank (public API)"
+    )
+    sp.add_argument("--hard-only", action="store_true", help="only import items CB marks Hard")
+    sp.add_argument("--domains", default="", help="comma list, e.g. INI,CAS (default all R&W)")
+    sp.add_argument("--limit", type=int, default=0, help="cap number fetched (0 = all)")
+    sp.add_argument("--sleep", type=float, default=0.25, help="politeness delay seconds")
+    sp.add_argument(
+        "--full-sweep",
+        action="store_true",
+        help="backfill visuals on ALL imageless bank rows, not just stems that name a figure/table",
+    )
+    sp.add_argument(
+        "--audit-visuals",
+        action="store_true",
+        help="run the visual backfill sweep read-only and report "
+        "what would change (issue #46 audit); no rows written",
+    )
+    sp.set_defaults(func=cmd_fetch_qbank)
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(
+        prog="satprep", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
+    )
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    sp = sub.add_parser("ingest", help="rebuild corpus from raw sources (idempotent)")
+    sp.set_defaults(func=cmd_ingest)
+
+    sp = sub.add_parser(
+        "repair-bluebook",
+        help="reconcile historical Bluebook rows from snapshots (issue #49; idempotent)",
+    )
+    sp.set_defaults(func=cmd_repair_bluebook)
+
+    sp = sub.add_parser(
+        "audit-bluebook",
+        help="audit Bluebook history against acceptance gates (issue #49; read-only)",
+    )
+    sp.set_defaults(func=cmd_audit_bluebook)
+
+    sp = sub.add_parser("analyze", help="compute weakness profile")
+    sp.set_defaults(func=cmd_analyze)
+
+    _drill_options(sub.add_parser("drill", help="run a drill in the terminal"))
+    _profile_options(sub.add_parser("profile", help="manage or practice in isolated workspaces"))
+
+    sp = sub.add_parser("benchmark", help="protected fresh-question benchmark")
+    sp.add_argument("--count", type=int, default=8)
+    sp.add_argument("--seed", default=None)
+    sp.set_defaults(func=cmd_benchmark)
+
+    _fetch_options(sub)
+
+    sp = sub.add_parser("export", help="write the JSONL corpus archive")
+    sp.add_argument("--out", default=None)
+    sp.set_defaults(func=cmd_export)
+
+    sp = sub.add_parser("explain", help="KB-aware error explanation for a question")
+    sp.add_argument("--question-id", type=int, required=True, help="questions.id to explain")
+    sp.add_argument(
+        "--student-letter",
+        default=None,
+        help="override the student's chosen letter; defaults "
+        "to the most recent wrong attempt on this question",
+    )
+    report_target.add_profile_option(sp)
+    sp.set_defaults(func=cmd_explain)
+
+    _review_options(sub.add_parser("review", help="manage student question reviews"))
 
     sp = sub.add_parser("restore", help="rebuild questions from a JSONL archive")
     sp.add_argument("--file", default=None)

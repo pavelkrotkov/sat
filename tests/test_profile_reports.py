@@ -44,7 +44,7 @@ def generate(learner, name):
     return reports.cli_main(["--profile", learner.profile_id, "--out", name])
 
 
-def test_shared_ids_private_reviews_and_replay(pair, monkeypatch, capsys):
+def test_shared_ids_private_reviews_and_replay(pair, monkeypatch, capsys, caplog):
     def run(learner, note):
         review(learner, "generate", "--question-id", "1")
         review(learner, "edit", "--id", "1", "--exact-failure", note)
@@ -68,6 +68,8 @@ def test_shared_ids_private_reviews_and_replay(pair, monkeypatch, capsys):
     with monkeypatch.context() as patch:
         patch.setattr(reports, "_atomic_write", Mock(side_effect=OSError("passage-marker")))
         assert generate(first, "retry.html") == 1
+    captured = capsys.readouterr()
+    assert "passage-marker" not in captured.out + captured.err + caplog.text
     assert generate(second, "retry.html") == 0
     assert not (second.root / "reports/retry.html").exists()
     assert generate(first, "retry.html") == 0
@@ -81,20 +83,21 @@ def test_shared_ids_private_reviews_and_replay(pair, monkeypatch, capsys):
         assert "passage-marker" not in error
 
 
-def test_ambiguous_or_foreign_owner_cannot_write(pair):
+@pytest.mark.parametrize("target", ["missing", "repeated", "foreign"])
+def test_ambiguous_or_foreign_owner_cannot_write(pair, target):
     first, second = pair
-    with db_context(first.db_path) as conn:
-        conn.execute("UPDATE profile_owner SET profile_id=?", (second.profile_id,))
+    flags = []
+    if target == "foreign":
+        with db_context(first.db_path) as conn:
+            conn.execute("UPDATE profile_owner SET profile_id=?", (second.profile_id,))
+        flags = ["--profile", first.profile_id]
+    elif target == "repeated":
+        flags = ["--profile", first.profile_id, "--profile", second.profile_id]
     before = [learner.db_path.read_bytes() for learner in pair]
-    for flags in [
-        [],
-        ["--profile", first.profile_id],
-        ["--profile", first.profile_id, "--profile", second.profile_id],
-    ]:
-        with pytest.raises(SystemExit):
-            reports.cli_main(flags)
-        with pytest.raises(SystemExit):
-            cli.main(["review", *flags, "generate", "--question-id", "1"])
+    with pytest.raises(SystemExit):
+        reports.cli_main(flags)
+    with pytest.raises(SystemExit):
+        cli.main(["review", *flags, "generate", "--question-id", "1"])
     assert not config.DB_PATH.exists()
     assert before == [learner.db_path.read_bytes() for learner in pair]
 
