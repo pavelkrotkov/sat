@@ -9,6 +9,8 @@ from collections.abc import Callable
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
+from bs4 import BeautifulSoup
+
 from ..config import OFFICIAL_SKILLS
 from .bank_images import clean_image
 from .fingerprint import fingerprint
@@ -43,6 +45,11 @@ def _choices(raw, correct: str) -> list[dict]:
     letters = "ABCDEFGH"[: len(raw)]
     if len(correct) != 1 or correct not in letters:
         raise ValueError("Answer key must identify one choice")
+    if any(
+        isinstance(item, str) and len(item.splitlines()) > 1 and re.match(r"^\s*\(?[A-H][.)]", item)
+        for item in raw
+    ):
+        raise ValueError("Use structured choices for multiline labels")
     normalized = _normalize_qbank_choices(raw)
     choices = []
     for letter, item, parsed in zip(letters, raw, normalized, strict=True):
@@ -66,6 +73,19 @@ def _image(name: str, load: Callable[[str], bytes], assets: dict) -> str:
     return key
 
 
+def _table(raw, index: int) -> str:
+    raw = _text(raw)
+    for node in BeautifulSoup(raw, "html.parser").find_all(["th", "td", "col"]):
+        for attr in ("colspan", "rowspan", "span"):
+            if attr in node.attrs and not re.fullmatch(r"[0-9]+", str(node[attr])):
+                raise ValueError("Invalid bank table span")
+    html = sanitize_table(raw, id_prefix=f"bank-{index}")
+    if not html or "<!--" in html:
+        raise ValueError("Invalid bank table")
+    # Adjacent breaks become spaces that collapse on the next HTML parse.
+    return str(BeautifulSoup(html, "html.parser"))
+
+
 def _visuals(row: dict, load: Callable[[str], bytes], assets: dict) -> list[dict]:
     raw = row.get("visuals", [])
     if not isinstance(raw, list):
@@ -80,10 +100,7 @@ def _visuals(row: dict, load: Callable[[str], bytes], assets: dict) -> list[dict
             filenames.append(name)
             visuals.append({"kind": "image", "file": _image(name, load, assets)})
         elif item.get("kind") == "table" and item.keys() == {"kind", "html"}:
-            html = sanitize_table(_text(item["html"]), id_prefix=f"bank-{index}")
-            if not html or "<!--" in html:
-                raise ValueError("Invalid bank table")
-            visuals.append({"kind": "table", "html": html})
+            visuals.append({"kind": "table", "html": _table(item["html"], index)})
         else:
             raise ValueError("Unexpected visual fields")
     if row.get("images", filenames) != filenames:
@@ -195,7 +212,9 @@ def main() -> None:
     try:
         bank = build_bank(args.source, args.destination)
     except (ValueError, OSError):
-        parser.error("Cannot build bank. Check the input schema, figures and destination.")
+        parser.error(
+            "Check the bank schema, figures and destination. Raster figures require --extra bank."
+        )
     print(len(bank["questions"]), "questions,", len(bank["assets"]), "assets,", bank["checksum"])
 
 

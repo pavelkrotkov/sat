@@ -6,8 +6,12 @@ all inputs and outputs outside Git. From the project environment, with the
 private input and destination directories already present, run
 
 ```sh
-python -m satprep.corpus.clean_bank imports/bank.json data/clean-bank.json
+uv run --extra bank python -m satprep.corpus.clean_bank imports/bank.json data/clean-bank.json
 ```
+
+The `bank` extra installs Pillow for building and reading banks with raster
+figures. Install dependencies before going offline. The default application
+can run without Pillow.
 
 The input is a nonempty JSON array of normalized bank records, as produced
 by the Question Bank normalizer. Each record requires
@@ -19,6 +23,7 @@ by the Question Bank normalizer. Each record requires
 Choices may be plain strings or objects with `letter`, `text` and an optional
 boolean `is_correct` consistent with the key. String prefixes such as `A.` and
 `(B)` must appear in order and are stripped as in the bank importer.
+Use structured choices for multiline answers with labels.
 Optional record fields are
 `passage`, `rationale`, `ext_id` (the original bank ID using ASCII letters,
 digits, underscores or hyphens), `difficulty` (easy, medium or hard, otherwise

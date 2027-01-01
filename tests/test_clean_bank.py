@@ -230,3 +230,44 @@ def test_local_svg_references_round_trip(tmp_path):
     decoded = base64.b64decode(next(iter(bank["assets"].values())))
     assert SENTINEL.encode() not in decoded
     assert b'clip-path="url(#ref-0)"' in decoded
+
+
+@pytest.mark.parametrize("tag,attr", [("td", "colspan"), ("th", "rowspan"), ("col", "span")])
+def test_reject_private_text_in_table_spans(tmp_path, tag, attr):
+    source = tmp_path / "input.json"
+    html = f'<table><{tag} {attr}="PrivateName"><tr><td>Ok</td></tr></table>'
+    source.write_text(json.dumps([dict(ROW, visuals=[{"kind": "table", "html": html}])]))
+    with pytest.raises(ValueError, match="table span"):
+        build_bank(source, tmp_path / "bank.json")
+
+
+def test_blank_table_cell_survives_revalidation(tmp_path):
+    source = tmp_path / "input.json"
+    html = '<table><tr><td colspan="2"><br><br></td><td>Ok</td></tr></table>'
+    source.write_text(json.dumps([dict(ROW, visuals=[{"kind": "table", "html": html}])]))
+    destination = tmp_path / "bank.json"
+    bank = build_bank(source, destination)
+    assert read_bank(destination) == bank
+    assert '<td colspan="2"> </td><td>Ok</td>' in bank["questions"][0]["visuals"][0]["html"]
+
+
+def test_reject_ambiguous_multiline_choice_labels(tmp_path):
+    source = tmp_path / "input.json"
+    source.write_text(json.dumps([dict(ROW, choices=["A. first\nsecond", "B. other"])]))
+    with pytest.raises(ValueError, match="multiline"):
+        build_bank(source, tmp_path / "bank.json")
+
+
+@pytest.mark.parametrize(
+    "attr,target",
+    [
+        ("clip-path", "linearGradient"),
+        ("fill", "clipPath"),
+        ("stroke", "rect"),
+        ("width", "linearGradient"),
+    ],
+)
+def test_reject_svg_reference_to_wrong_element_type(tmp_path, attr, target):
+    data = f'<svg><defs><{target} id="x"/></defs><circle r="2" {attr}="url(#x)"/></svg>'
+    with pytest.raises(ValueError, match="reference target"):
+        _build_figure(tmp_path, "figure.svg", data.encode())

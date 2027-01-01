@@ -4,7 +4,12 @@ import re
 from io import BytesIO
 from xml.etree import ElementTree
 
-from PIL import Image, ImageOps
+try:
+    from PIL import Image, ImageOps
+except ModuleNotFoundError:
+    _HAS_PILLOW = False
+else:
+    _HAS_PILLOW = True
 
 _SVG_NS = "http://www.w3.org/2000/svg"
 _ELEMENTS = {
@@ -72,11 +77,22 @@ _ATTRIBUTES = {
 _FORMATS = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".gif": "GIF", ".webp": "WEBP"}
 
 
-def _check_attributes(node: ElementTree.Element, ids: dict[str, str], refs: set[str]) -> None:
+_TARGETS = {
+    "clip-path": {"clipPath"},
+    "fill": {"linearGradient", "radialGradient"},
+    "stroke": {"linearGradient", "radialGradient"},
+}
+
+
+def _check_attributes(
+    node: ElementTree.Element,
+    ids: dict[str, ElementTree.Element],
+    refs: list[tuple[ElementTree.Element, str, str]],
+) -> None:
     for name, value in node.attrib.items():
         if name == "id" and re.fullmatch(r"[\w-]+", value) and value not in ids:
-            ids[value] = f"ref-{len(ids)}"
-            node.set("id", ids[value])
+            node.set("id", f"ref-{len(ids)}")
+            ids[value] = node
             continue
         if name not in _ATTRIBUTES or not re.fullmatch(r"[\w .,+%#()\s-]+", value):
             raise ValueError("Unsupported SVG attribute")
@@ -84,7 +100,7 @@ def _check_attributes(node: ElementTree.Element, ids: dict[str, str], refs: set[
             match = re.fullmatch(r"url\(#([\w-]+)\)", value)
             if not match:
                 raise ValueError("Expected a local SVG reference")
-            refs.add(match[1])
+            refs.append((node, name, match[1]))
 
 
 def _parse_svg(data: bytes) -> ElementTree.Element:
@@ -103,8 +119,8 @@ def _parse_svg(data: bytes) -> ElementTree.Element:
 
 def _static_svg(data: bytes) -> bytes:
     root = _parse_svg(data)
-    ids: dict[str, str] = {}
-    refs: set[str] = set()
+    ids: dict[str, ElementTree.Element] = {}
+    refs: list[tuple[ElementTree.Element, str, str]] = []
     for node in root.iter():
         node.tag = node.tag.removeprefix(f"{{{_SVG_NS}}}")
         if node.tag not in _ELEMENTS:
@@ -114,12 +130,13 @@ def _static_svg(data: bytes) -> bytes:
         if (node.tail or "").strip() and node.tag != "tspan":
             raise ValueError("Unexpected SVG tail")
         _check_attributes(node, ids, refs)
-    if refs != ids.keys():
+    if {ref for _, _, ref in refs} != ids.keys():
         raise ValueError("Missing or unused SVG identifiers")
-    for node in root.iter():
-        for name, value in node.attrib.items():
-            if value.startswith("url(#"):
-                node.set(name, f"url(#{ids[value[5:-1]]})")
+    for node, name, ref in refs:
+        target = ids[ref]
+        if target.tag not in _TARGETS.get(name, set()):
+            raise ValueError("Invalid SVG reference target")
+        node.set(name, f"url(#{target.attrib['id']})")
     root.set("xmlns", _SVG_NS)
     return ElementTree.tostring(root, encoding="utf-8")
 
@@ -127,6 +144,8 @@ def _static_svg(data: bytes) -> bytes:
 def clean_image(data: bytes, suffix: str) -> tuple[bytes, str]:
     if suffix == ".svg":
         return _static_svg(data), suffix
+    if not _HAS_PILLOW:
+        raise ValueError("Raster figures require the bank extra")
     fmt = _FORMATS.get(suffix)
     if not fmt:
         raise ValueError("Unsupported bank image format")

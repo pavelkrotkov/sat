@@ -906,14 +906,19 @@ dependencies = [
     { name = "beautifulsoup4" },
     { name = "fastapi" },
     { name = "jinja2" },
-    { name = "pillow" },
     { name = "python-multipart" },
     { name = "uvicorn" },
+]
+
+[package.optional-dependencies]
+bank = [
+    { name = "pillow" },
 ]
 
 [package.dev-dependencies]
 dev = [
     { name = "mutmut" },
+    { name = "pillow" },
     { name = "pre-commit" },
     { name = "pytest" },
     { name = "pyyaml" },
@@ -926,14 +931,16 @@ requires-dist = [
     { name = "beautifulsoup4", specifier = ">=4.12" },
     { name = "fastapi", specifier = ">=0.110" },
     { name = "jinja2", specifier = ">=3.1" },
-    { name = "pillow", specifier = ">=13.0.0" },
+    { name = "pillow", marker = "extra == 'bank'", specifier = ">=13.0.0" },
     { name = "python-multipart", specifier = ">=0.0.9" },
     { name = "uvicorn", specifier = ">=0.29" },
 ]
+provides-extras = ["bank"]
 
 [package.metadata.requires-dev]
 dev = [
     { name = "mutmut", specifier = ">=3.2" },
+    { name = "pillow", specifier = ">=13.0.0" },
     { name = "pre-commit", specifier = ">=4.6.2" },
     { name = "pytest", specifier = ">=8" },
     { name = "pyyaml", specifier = ">=6.0" },
