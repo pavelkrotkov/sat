@@ -10,7 +10,10 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
-{% macro identity(profile) %}{{ profile.nickname }} · {{ profile.profile_id[-8:] }}{% endmacro %}
+{% set labels = profile_labels() if (household or learner) and profile_labels is defined else {} %}
+{% macro identity(profile) -%}
+  {{ labels.get(profile.profile_id, profile.nickname) }}
+{%- endmacro %}
 {% if household or learner %}
 <nav aria-label="Household">
   <a href="{{ prefix }}/" class="brand">satprep</a>

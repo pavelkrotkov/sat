@@ -58,6 +58,7 @@ def test_untimed_intro_withholds_feedback_until_last_answer(app, parent):
         doc = BeautifulSoup(browser.visit(path), "html.parser")
         assert not doc.select("#timer, #elapsed_ms")
         assert "Secret explanation" not in doc.text
+        assert f"{index} of 24 answers saved" in doc.text
         data = dict(
             question_id=doc.select_one("[name=question_id]")["value"],
             confidence=3,

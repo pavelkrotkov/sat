@@ -158,10 +158,17 @@ def complete_drills(a, b, one, two, sid):
             data = {
                 "question_id": doc.select_one("[name=question_id]")["value"],
                 "letter": letter,
-                "confidence": 1,
+                "confidence": 3 if i and letter == "A" else 1,
             }
             feedback = browser.visit(answer, 303, **data)
-            assert f"Private {name}" in browser.visit(feedback)
+            page = BeautifulSoup(browser.visit(feedback), "html.parser")
+            assert f"Private {name}" in page.text
+            assert "a" * 64 not in page.text
+            if letter == "A":
+                assert "Skip reflection" in page.select_one("#advance").text
+                assert "Answer saved" in page.text
+                assert page.select_one("details select[name=reason][required]")
+                assert "optional" in page.select_one("details summary").text
             if i == 0:
                 history = BeautifulSoup(browser.visit(base + "/history"), "html.parser")
                 resume = history.find("a", string="Resume")["href"]
@@ -178,7 +185,11 @@ def test_colliding_drills_and_switched_browser(app, parent, monkeypatch):
         with db_context(learner.db_path) as db:
             for n in range(2):
                 add_question(
-                    db, passage=f"Private {learner.nickname} {n}", pool="historical", correct="B"
+                    db,
+                    passage=f"Private {learner.nickname} {n}",
+                    pool="historical",
+                    correct="B",
+                    source_test="a" * 64,
                 )
     a, b = Browser(app), Browser(app)
     one = a.login(owners["One"].profile_id, "765432")
@@ -199,6 +210,14 @@ def test_colliding_drills_and_switched_browser(app, parent, monkeypatch):
     for browser, base, name, other in [(a, one, "One", "Two"), (b, two, "Two", "One")]:
         assert "Private " + name in browser.visit(f"{base}/review/{sid}")
         assert "Private " + other not in browser.html
+        assert "a" * 64 not in browser.html
+        if name == "One":
+            assert "Guessed" in browser.html and "High confidence" in browser.html
+        assert (
+            "2 missed · 0 correct but unsure"
+            if name == "One"
+            else "0 missed · 2 correct but unsure"
+        ) in browser.html
         assert f"{base}/review/{sid}" in browser.visit(f"{base}/results/{sid}")
         score = "0/2" if name == "One" else "2/2"
         assert score in browser.html
@@ -236,11 +255,29 @@ def test_colliding_drills_and_switched_browser(app, parent, monkeypatch):
             assert db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0] == 1
 
 
+def test_numbered_nicknames_cannot_collide_with_other_accounts(parent):
+    admin, manage = parent
+    for name in ("One", "One (1)", "Parent · manage learners"):
+        admin.visit(manage, 303, nickname=name, pin="912345")
+    picker = BeautifulSoup(admin.visit("/"), "html.parser")
+    labels = {o["value"]: o.text for o in picker.select("option")}
+    assert len(set(labels.values())) == len(labels) == 5
+    assert labels.pop("parent") == "Parent · manage learners"
+    assert {"One (1)", "One (2)", "One (3)"} <= set(labels.values())
+    overview = BeautifulSoup(admin.visit(manage + "/overview"), "html.parser")
+    for owner, label in labels.items():
+        path = f"{manage}/overview/{owner}"
+        assert overview.find("a", href=path).find_parent("section").h2.text == label
+        assert f"{label} · Progress" in admin.visit(path)
+
+
 def test_picker_shows_current_login_and_distinguishes_duplicate_names(app, parent):
     admin, manage = parent
+    single = BeautifulSoup(admin.visit("/"), "html.parser")
+    assert single.select_one("option").text == "One"
     admin.visit(manage, 303, nickname="One", pin="765432")
     learners = profiles.list_profiles()
-    labels = {p.profile_id: f"One · {p.profile_id[-8:]}" for p in learners}
+    labels = {p.profile_id: f"One ({i})" for i, p in enumerate(learners, 1)}
     assert len(labels) == 2
     management = BeautifulSoup(admin.visit(manage), "html.parser")
     for owner, label in labels.items():
@@ -260,6 +297,7 @@ def test_picker_shows_current_login_and_distinguishes_duplicate_names(app, paren
         assert f"Signed in as {label}" in admin.visit(base + "/")
         picker = BeautifulSoup(admin.visit("/"), "html.parser")
         assert f"Signed in as {label}" in picker.text
+        assert picker.find("option", value=owner).text == labels[owner]
         assert picker.find("a", href=base + "/history")
         logout = picker.select_one('form[action^="/logout/"]')["action"]
         admin.visit(logout, 303, logout=1)
@@ -575,7 +613,7 @@ def test_private_report_retry(students, monkeypatch):
 
 
 def _overview_entries(page):
-    return {s.get_text(strip=True).split(" · ")[0]: s.get_text() for s in page.select("section")}
+    return {s.h2.get_text(strip=True): s.get_text() for s in page.select("section")}
 
 
 def test_parent_overview_week_and_access(app, parent, monkeypatch):
@@ -650,7 +688,9 @@ def test_parent_overview_week_and_access(app, parent, monkeypatch):
     assert "14.5 seconds (2 of 5 answers timed)" in first
     assert "Reviews due now · 1" in first
     assert [p.db_path.read_bytes() for p in (learner, second)] == before
-    assert f"Two · {second.profile_id[-8:]}" in student.visit(practice + "/")
+    home = BeautifulSoup(student.visit(practice + "/"), "html.parser")
+    assert "Signed in as Two" in home.text
+    assert second.profile_id[-8:] not in home.text
 
 
 def test_overview_distinguishes_unavailable_empty_and_untimed(parent, monkeypatch):

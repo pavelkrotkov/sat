@@ -28,9 +28,11 @@
 
 <section class="cards">
   <div class="card"><span class="big">{{ summary.correct }}/{{ summary.total }}</span><label>correct</label></div>
-  <div class="card {{ 'bad' if summary.confident_wrong }}"><span class="big">{{ summary.confident_wrong }}</span><label>confidently wrong</label></div>
-  <div class="card"><span class="big">{{ summary.low_conf_right }}</span><label>lucky rights</label></div>
-  <div class="card"><span class="big">{{ summary.median_time_s or '—' }}s</span><label>median time</label></div>
+  <div class="card {{ 'bad' if summary.confident_wrong }}"><span class="big">{{ summary.confident_wrong }}</span><label>Missed with high confidence</label></div>
+  <div class="card"><span class="big">{{ summary.low_conf_right }}</span><label>Correct but unsure</label></div>
+  {% if summary.median_time_s is not none %}
+  <div class="card"><span class="big">{{ summary.median_time_s }}s</span><label>median time per question</label></div>
+  {% endif %}
 </section>
 
 {% if comparison.previous %}
@@ -43,7 +45,7 @@
     </div>
     {% for p in comparison.previous %}
     <div class="bar-row">
-      <div class="bar-head"><span class="name muted">{{ p.created_at[:10] }} · {{ p.mode }}</span><span class="value">{{ p.accuracy }}%</span></div>
+      <div class="bar-head"><span class="name muted">{{ p.created_at[:10] }} · {{ p.mode|replace('_', ' ') }}</span><span class="value">{{ p.accuracy }}%</span></div>
       <div class="bar-track"><div class="bar-fill" style="width: {{ p.accuracy }}%; opacity: .45"></div></div>
     </div>
     {% endfor %}
@@ -63,7 +65,7 @@
 {% endif %}
 <p class="muted">The weakness profile has been updated with this session.</p>
 <div class="btn-row">
-  <a class="btn" href="{{ prefix }}/review/{{ sid }}">Review mistakes</a>
+  <a class="btn" href="{{ prefix }}/review/{{ sid }}">Review mistakes and unsure answers</a>
   <a class="btn ghost" href="{{ prefix }}/start">Another drill</a>
   <a class="btn ghost" href="{{ prefix }}/progress">Progress</a>
 </div>
