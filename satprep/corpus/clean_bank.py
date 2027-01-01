@@ -14,10 +14,10 @@ from bs4 import BeautifulSoup
 from ..config import OFFICIAL_SKILLS
 from . import chart
 from .bank_images import clean_image
+from .bluebook import answer_letter as _letter
 from .fingerprint import fingerprint
-from .ingest import _normalize_qbank_choices
 from .tagger import reasoning_tags
-from .visual_import import normalize_media, require_visual, verified_table
+from .visual_import import normalize_media, require_visual, verified_table, visual_fingerprint
 
 _FIELDS = {
     "ext_id",
@@ -39,6 +39,27 @@ def _text(value, *, optional=False) -> str:
         raise ValueError("Expected bank text")
     value.encode("utf-8")  # SQLite cannot store lone surrogates accepted by JSON.
     return value
+
+
+def _normalize_qbank_choices(raw) -> list[dict]:
+    choices = []
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except json.JSONDecodeError:
+            raw = [p.strip() for p in re.split(r";|\|", raw) if p.strip()]
+    if isinstance(raw, dict):
+        raw = [{"letter": k, "text": v} for k, v in raw.items()]
+    for i, item in enumerate(raw or []):
+        if isinstance(item, dict):
+            letter = _letter(str(item.get("letter") or chr(ord("A") + i)))
+            text = str(item.get("text") or item.get("content") or "")
+        else:
+            m = re.match(r"^\s*\(?([A-H])[\.\)]\s*(.*)$", str(item))
+            letter = m.group(1) if m else chr(ord("A") + i)
+            text = m.group(2) if m else str(item)
+        choices.append({"letter": letter, "text": text.strip(), "is_correct": False})
+    return choices
 
 
 def _choices(raw, correct: str) -> list[dict]:
@@ -70,6 +91,7 @@ def _image(name: str, load: Callable[[str], bytes], assets: dict) -> str:
     if not re.fullmatch(r"[\w-]+\.(png|jpe?g|gif|webp|svg)", name):
         raise ValueError("Expected a bare bank image filename")
     data, suffix = clean_image(load(name), Path(name).suffix)
+    chart.verify_asset(data, suffix)
     key = hashlib.sha256(data).hexdigest() + suffix
     assets[key] = base64.b64encode(data).decode("ascii")
     return key
@@ -152,7 +174,7 @@ def _question(row: dict, load: Callable[[str], bytes], assets: dict) -> dict:
         "choices": choices,
         "difficulty": difficulty if difficulty in ("easy", "medium", "hard") else "",
         "rationale": _text(row.get("rationale", ""), optional=True),
-        "fingerprint": fingerprint(passage, stem, texts),
+        "fingerprint": visual_fingerprint(passage, stem, texts, visuals),
         "tags": sorted(reasoning_tags(passage, stem, texts)),
         "visuals": visuals,
         "images": [v["file"] for v in visuals if v["kind"] == "image"],
@@ -163,7 +185,7 @@ def _encode(value: dict) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode()
 
 
-def _bank(rows, load: Callable[[str], bytes], *, published=False) -> dict:
+def _bank(rows, load: Callable[[str], bytes], *, published=False, version=2) -> dict:
     if not isinstance(rows, list) or not rows:
         raise ValueError("Expected a non-empty bank array")
     allowed = _FIELDS | {"fingerprint", "tags"} if published else _FIELDS
@@ -174,13 +196,21 @@ def _bank(rows, load: Callable[[str], bytes], *, published=False) -> dict:
         if not isinstance(row, dict) or row.keys() - allowed:
             raise ValueError("Unexpected bank fields")
         question = _question(row, load, assets)
+        if version == 1:
+            question["fingerprint"] = fingerprint(
+                question["passage"], question["stem"], [c["text"] for c in question["choices"]]
+            )
         fp, ext_id = question["fingerprint"], question["ext_id"]
         if fp in questions or (ext_id and ext_id in ids):
             raise ValueError("Duplicate bank identity")
         if ext_id:
             ids.add(ext_id)
         questions[fp] = question
-    bank = {"version": 1, "questions": [questions[k] for k in sorted(questions)], "assets": assets}
+    bank = {
+        "version": version,
+        "questions": [questions[k] for k in sorted(questions)],
+        "assets": assets,
+    }
     bank["checksum"] = hashlib.sha256(_encode(bank)).hexdigest()
     return bank
 
@@ -194,13 +224,16 @@ def read_bank(path: Path) -> dict:
     def load(name: str) -> bytes:
         return base64.b64decode(_text(bank["assets"].get(name)), validate=True)
 
-    expected = _bank(bank.get("questions"), load, published=True)
+    version = bank.get("version")
+    if version not in (1, 2):
+        raise ValueError("Unknown bank version")
+    expected = _bank(bank.get("questions"), load, published=True, version=version)
     if _encode(bank) != _encode(expected):
         raise ValueError("Bank validation failed")
     return expected
 
 
-def prepare_record(record, source, directory):
+def prepare_visuals(record, source, directory):
     def load(name):
         path = source.with_name(name)
         if path.is_symlink() or not path.is_file():
@@ -208,9 +241,12 @@ def prepare_record(record, source, directory):
         return path.read_bytes()
 
     assets = {}
-    row = _question(record, load, assets)
+    if re.search(r"<(?:table|svg|img|figure)\b", record["passage"] + record["stem"], re.I):
+        raise ValueError("Ambiguous mixed bank visual sources")
+    visuals = _visuals(record, load, assets)
+    require_visual(record["stem"], visuals)
     chart.publish({name: base64.b64decode(value) for name, value in assets.items()}, directory)
-    return row
+    return {"images": [v["file"] for v in visuals if v["kind"] == "image"], "visuals": visuals}
 
 
 def build_bank(source: Path, destination: Path) -> dict:

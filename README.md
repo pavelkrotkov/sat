@@ -107,6 +107,23 @@ Users are responsible for having the right to access and use any question or
 answer material they supply. The repository license covers the code, not
 third-party test content.
 
+### Verifying Question Bank imports
+
+Use `uv run --extra bank satprep fetch-qbank` for live imports, and include
+`--extra bank` on the existing import or bank-build command for local files.
+The serving app needs no graphics tools. Importing charts uses Pillow and
+resvg with [Crimson Text](satprep/fonts/OFL.txt), bundled under the SIL OFL.
+
+Keep inline tables and charts in the source HTML. The importer checks visible
+table values and spans, renders supported SVG and embedded images locally,
+and checks the saved pixels. It rejects unsupported figures, blank images,
+and prompts requiring a missing visual. Check invalid counts after each
+batch. A household bank build fails before publication if validation fails.
+Use original source material to correct the rejected record before retrying.
+These checks cannot tell whether a chart supplied by an author is factually
+correct. New bank packages include visual content in question identity so
+two otherwise identical questions can have different data.
+
 ## Architecture
 
 ```text

@@ -3,13 +3,20 @@
 import base64
 import hashlib
 import math
+import os
 import re
 from io import BytesIO
 from pathlib import Path
 
 from bs4 import BeautifulSoup
-from PIL import Image, ImageChops
-from resvg_py import svg_to_bytes
+
+try:
+    from PIL import Image, ImageChops
+    from resvg_py import svg_to_bytes
+except ModuleNotFoundError:
+    _AVAILABLE = False
+else:
+    _AVAILABLE = True
 
 from .bank_images import clean_image
 
@@ -129,22 +136,53 @@ def _payload(node):
     return clean_image(raw, "." + mime)[0], False
 
 
+def _require_renderer():
+    if not _AVAILABLE:
+        raise RuntimeError("Chart verification requires uv run --extra bank satprep …")
+
+
+def verify_asset(data, suffix):
+    _require_renderer()
+    if suffix == ".svg":
+        root = BeautifulSoup(data.decode("utf-8"), "html.parser").svg
+        if root is None:
+            raise ValueError("Missing SVG root")
+        if not root.get("viewbox") and not root.get("width"):
+            root["width"], root["height"] = "300", "150"
+        data = _render(root)
+    with Image.open(BytesIO(data)) as im:
+        if not im.convert("RGBA").getchannel("A").getbbox():
+            raise ValueError("Transparent chart")
+        bg = Image.new("RGB", im.size, "white")
+        bg.paste(im, mask=im.convert("RGBA").getchannel("A"))
+        if not ImageChops.difference(bg, Image.new("RGB", bg.size, "white")).getbbox():
+            raise ValueError("Blank chart")
+
+
 def chart(node):
+    _require_renderer()
     raw, vector = _payload(node)
     with Image.open(BytesIO(raw)) as source:
         canvas = Image.new("RGB", source.size, "white")
         rgba = source.convert("RGBA")
         canvas.paste(rgba, mask=rgba.getchannel("A"))
     ink = ImageChops.difference(canvas, Image.new("RGB", canvas.size, "white")).getbbox()
-    if not ink or canvas.convert("L").getextrema()[0] == canvas.convert("L").getextrema()[1]:
+    if not ink or canvas.getcolors(maxcolors=1) is not None:
         raise ValueError("Blank chart")
     if vector:
         left, top, right, bottom = ink
         if min(left, top, canvas.width - right, canvas.height - bottom) < 2:
             raise ValueError("Chart touches render boundary")
-        canvas = canvas.crop((left - 2, top - 2, right + 2, bottom + 2))
+        canvas = canvas.crop(
+            (
+                max(0, left - 12),
+                max(0, top - 12),
+                right + min(canvas.width - right, 12),
+                bottom + min(canvas.height - bottom, 12),
+            )
+        )
     out = BytesIO()
-    canvas.save(out, "PNG")
+    canvas.convert("RGBA").save(out, "PNG")
     return out.getvalue()
 
 
@@ -154,13 +192,16 @@ def publish(images: dict[str, bytes], directory: Path):
     directory.mkdir(parents=True, exist_ok=True)
     for name, pixels in images.items():
         target = directory / name
-        if target.is_symlink():
-            raise ValueError("Linked bank image")
-        if not target.exists():
+        try:
             with target.open("xb") as stream:
                 stream.write(pixels)
-        if target.read_bytes() != pixels:
-            raise ValueError("Bank image differs from verified bytes")
+        except FileExistsError:
+            pass
+        with open(
+            target, "rb", opener=lambda path, flags: os.open(path, flags | os.O_NOFOLLOW)
+        ) as stored:
+            if stored.read() != pixels:
+                raise ValueError("Bank image differs from verified bytes")
 
 
 def image_record(node, images, index):

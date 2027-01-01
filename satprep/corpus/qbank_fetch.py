@@ -25,9 +25,10 @@ from pathlib import Path
 from .. import config
 from ..clock import utc_now
 from ..config import SKILL_TO_DOMAIN
+from . import chart
 from . import fingerprint as fpmod
 from .identity import match_question, storage_key
-from .visual_import import normalize_media
+from .visual_import import normalize_media, visual_fingerprint
 from .visual_import import sanitize_table as sanitize_table
 
 BASE = "https://qbank-api.collegeboard.org/msreportingquestionbank-prod/questionbank"
@@ -94,10 +95,10 @@ def fetch_question(external_id: str) -> dict | None:
 
 
 def _normalize(
-    detail: dict, meta: dict, image_dir: Path | None = None, *, audit_only=False
+    detail: dict, meta: dict, image_dir: Path | None = None, *, audit_only=False, assets=None
 ) -> dict | None:
     options = detail.get("answerOptions") or []
-    if len(options) < 2:
+    if len(options) < 2 or not all(isinstance(o, dict) for o in options):
         return None
     letters = [chr(ord("A") + i) for i in range(len(options))]
     correct_letter = ""
@@ -114,7 +115,7 @@ def _normalize(
             if o.get("id") in keys:
                 correct_letter = letters[i]
                 break
-    if not correct_letter:
+    if correct_letter not in letters or not all(c["text"] for c in choices):
         return None
     for c in choices:
         c["is_correct"] = c["letter"] == correct_letter
@@ -128,12 +129,13 @@ def _normalize(
     stimulus = detail.get("stimulus") or ""
     stem = detail.get("stem") or ""
     try:
-        media = normalize_media(stimulus, stem, None if audit_only else image_dir or FIGURE_DIR)
+        media = normalize_media(
+            stimulus, stem, None if audit_only else image_dir or FIGURE_DIR, assets=assets
+        )
     except ValueError:
         return None
     return {
         **media,
-        "_legacy": (_clean_html(stimulus), _clean_html(stem)),
         "choices": choices,
         "correct": correct_letter,
         "domain": meta.get("primary_class_cd_desc", ""),
@@ -274,15 +276,17 @@ def insert_qbank_row(conn, row: dict, batch: str) -> str:
     choices = row["choices"]
     if len(choices) < 2 or not row["correct"]:
         return "invalid"
-    # The original stripped text determines the existing protected split.
-    identity = row.get("_legacy", (row["passage"], row["stem"]))
-    fp = fpmod.fingerprint(identity[0], identity[1], [c["text"] for c in choices])
     images = row.get("images") or []
     visuals = row.get("visuals") or []
+    fp = row.get("fingerprint") or visual_fingerprint(
+        row["passage"], row["stem"], [c["text"] for c in choices], visuals
+    )
     media = (images, visuals, json.dumps(images), json.dumps(visuals))
     existing = match_question(conn, row, fp)
     if not existing:
         return _insert_new_qbank_row(conn, row, batch, fp, choices, media)
+    if visuals and not _matches_source(existing, row):
+        return "invalid"
     if existing["choices_json"] == "[]":
         return _reconcile_choice_less(conn, existing["id"], row, existing, fp, media)
     return _reconcile_duplicate_metadata(conn, existing["id"], row, existing, media)
@@ -427,19 +431,26 @@ def _fetch_visual_candidate(row, audit_only):
     if not had_markup:
         return False, None
     meta = {"external_id": str(external_id)}
-    candidate = _normalize(detail, meta, audit_only=True)
+    assets = {}
+    candidate = _normalize(detail, meta, audit_only=True, assets=assets)
+    if candidate:
+        candidate["_legacy"] = legacy_text(detail)
     if not candidate or not _matches_source(row, candidate):
         return True, None
     if not audit_only:
-        candidate = _normalize(detail, meta)
+        chart.publish(assets, FIGURE_DIR)
     return True, candidate
+
+
+def legacy_text(detail):
+    return _clean_html(detail.get("stimulus")), _clean_html(detail.get("stem"))
 
 
 def _matches_source(existing, candidate):
     stored = (existing["passage"], existing["stem"])
     current = (candidate["passage"], candidate["stem"])
     return (
-        stored in (current, candidate["_legacy"])
+        stored in (current, candidate.get("_legacy", current))
         and existing["correct_letter"] == candidate["correct"]
         and [c["text"] for c in candidate["choices"]]
         == [

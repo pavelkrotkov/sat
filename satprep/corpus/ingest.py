@@ -21,6 +21,7 @@ from . import fingerprint as fpmod
 from . import qbank_fetch
 from .bluebook import answer_letter as _letter
 from .bluebook import historical_correctness, interpret
+from .clean_bank import _normalize_qbank_choices, prepare_visuals
 from .identity import match_question, storage_key
 from .qbank_fetch import insert_qbank_row
 from .tagger import diagnose_attempt
@@ -222,8 +223,10 @@ def _records(path):
 
 
 def _eqb_detail(item):
-    return "answerOptions" in item and (
-        "keys" in item or isinstance(item.get("correct_answer"), list)
+    return (
+        bool(item.get("answerOptions"))
+        and all(isinstance(o, dict) and "content" in o for o in item["answerOptions"])
+        and ("keys" in item or isinstance(item.get("correct_answer"), list))
     )
 
 
@@ -252,9 +255,8 @@ def _qbank_rows_from_file(path: Path) -> list[dict]:
 
     if suffix in (".json", ".ndjson"):
         for item in _records(path):
-            if item.get("visuals") or item.get("images"):
-                rows.append({"structured": item})
-                continue
+            if isinstance(item.get("correct_answer"), list) and not _eqb_detail(item):
+                item["correct_answer"] = next(iter(item["correct_answer"]), "")
             if _eqb_detail(item):
                 rows.append({"detail": item})
                 continue
@@ -274,7 +276,10 @@ def _qbank_rows_from_file(path: Path) -> list[dict]:
                         _field(item, "difficulty", "level", "hardness", default="")
                     ).lower(),
                     "rationale": str(_field(item, "rationale", "explanation", default="")),
-                    "ext_id": str(_field(item, "id", "questionid", default="")),
+                    "ext_id": str(
+                        _field(item, "id", "questionid", "ext_id", "external_id", default="")
+                    ),
+                    **{key: item[key] for key in ("visuals", "images") if key in item},
                 }
             )
     elif suffix == ".csv":
@@ -307,35 +312,7 @@ def _qbank_rows_from_file(path: Path) -> list[dict]:
     return rows
 
 
-def _normalize_qbank_choices(raw) -> list[dict]:
-    choices = []
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except json.JSONDecodeError:
-            raw = [p.strip() for p in re.split(r";|\|", raw) if p.strip()]
-    if isinstance(raw, dict):
-        raw = [{"letter": k, "text": v} for k, v in raw.items()]
-    for i, item in enumerate(raw or []):
-        if isinstance(item, dict):
-            letter = _letter(str(item.get("letter") or chr(ord("A") + i)))
-            text = str(item.get("text") or item.get("content") or "")
-        else:
-            m = re.match(r"^\s*\(?([A-H])[\.\)]\s*(.*)$", str(item))
-            letter = m.group(1) if m else chr(ord("A") + i)
-            text = m.group(2) if m else str(item)
-        choices.append({"letter": letter, "text": text.strip(), "is_correct": False})
-    return choices
-
-
 def _prepare_import(row, path):
-    if "structured" in row:
-        from .clean_bank import prepare_record
-
-        try:
-            return prepare_record(row["structured"], path, qbank_fetch.FIGURE_DIR)
-        except (ValueError, OSError):
-            return None
     if "detail" in row:
         detail = row["detail"]
         return qbank_fetch._normalize(detail, detail)
@@ -346,8 +323,11 @@ def _prepare_import(row, path):
     for c in choices:
         c["is_correct"] = c["letter"] == correct
     try:
-        media = normalize_media(row["passage"], row["stem"], qbank_fetch.FIGURE_DIR)
-    except ValueError:
+        if row.get("visuals") or row.get("images"):
+            media = prepare_visuals(row, path, qbank_fetch.FIGURE_DIR)
+        else:
+            media = normalize_media(row["passage"], row["stem"], qbank_fetch.FIGURE_DIR)
+    except (ValueError, OSError):
         return None
     return {
         **row,
@@ -393,6 +373,8 @@ def ingest_qbank(conn, path_or_dir=None, batch_name: str | None = None) -> dict:
                 stats["added_fresh"] += 1
             elif outcome == "duplicate":
                 stats["duplicates"] += 1
+            else:
+                stats["invalid"] += 1
     return stats
 
 

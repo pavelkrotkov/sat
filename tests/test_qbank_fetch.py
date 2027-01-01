@@ -5,7 +5,7 @@ import pytest
 from conftest import add_question
 from PIL import Image
 
-from satprep.corpus.qbank_fetch import _normalize, insert_qbank_row
+from satprep.corpus.qbank_fetch import _normalize, insert_qbank_row, legacy_text
 
 META = {
     "external_id": "ext-1",
@@ -175,7 +175,7 @@ def test_normalize_extracts_svg_figure_and_keeps_visible_text(fig_dirs):
     # the visible text around the figure is intact
     assert "scatterplot shows yield" in row["passage"]
     assert "yield (tons)" not in row["passage"]
-    assert "yield (tons)" in row["_legacy"][0]
+    assert "yield (tons)" in legacy_text(DETAIL_FIG)[0]
 
 
 def test_normalize_without_figures_leaves_images_empty(fig_dirs):
@@ -186,7 +186,7 @@ def test_normalize_without_figures_leaves_images_empty(fig_dirs):
 
 def chart_png(color="black"):
     out = BytesIO()
-    image = Image.new("RGB", (5, 5), "white")
+    image = Image.new("RGBA", (5, 5), "white")
     image.paste(color, (2, 2, 3, 3))
     image.save(out, "PNG")
     return out.getvalue()
@@ -388,14 +388,14 @@ def test_external_identity_picks_most_recently_ingested_on_duplicate(db, fig_dir
 
     conn, _path = db
     # Two legacy active rows for the same external_id: older (id=1) and newer (id=2).
-    for n, passage in [(1, "older passage"), (2, "newer passage")]:
+    for n, passage in [(1, "older passage"), (2, "The scatterplot shows yield versus rainfall.")]:
         conn.execute(
             """INSERT INTO questions (fingerprint, source, source_test, source_question_number,
                  module, passage, stem, choices_json, correct_letter, rationale, images_json,
                  official_domain, official_skill, skill_source, difficulty, pool,
                  seen_benchmark, is_new_bank, import_batch, imported_at, provenance_json)
                VALUES (?, 'college_board_question_bank', 'ext-fig', '', '',
-                 ?, 'stem text here', '["a","b","c","d"]', 'A', '', '[]',
+                 ?, 'Which choice most effectively uses data from the graph to complete the text?', '["opt A","opt B","opt C","opt D"]', 'C', '', '[]',
                  '', 'Inferences', 'metadata', 'hard', 'fresh_training',
                  0, 1, 'old', '2026-01-01', '{"external_id":"ext-fig"}')""",
             (f"legacy-{n}", passage),

@@ -1,11 +1,14 @@
 """Verify question visuals before publishing any image or referencing it in SQLite."""
 
+import hashlib
+import json
 import re
 from pathlib import Path
 
 from bs4 import BeautifulSoup
 
 from . import chart
+from .fingerprint import fingerprint
 from .questions import _VISUAL_PROMPT
 
 #: Sanitized visual records look like {'kind': 'table', 'html': '<table …>'}
@@ -88,7 +91,7 @@ def _normalize_table_attr(tag, attr: str, id_map: dict[str, str]) -> None:
             del tag["scope"]
         return
     if attr not in _TABLE_ALLOWED_ATTRS.get(tag.name, set()) or not re.fullmatch(
-        r"[0-9a-zA-Z\s]+", value or ""
+        r"[1-9][0-9]*", value or ""
     ):
         del tag[attr]
 
@@ -171,6 +174,9 @@ def verified_table(table, prefix):
         visible = alternative.find_previous_sibling()
         if visible and visible.get("aria-hidden") == "true":
             alternative.decompose()
+    for block in table.select("p,div,li,ul,ol"):
+        block.insert_before(" ")
+        block.insert_after(" ")
     for br in table.select("br"):
         br.replace_with(" ")
     for tag in table.select("sup,sub"):
@@ -184,6 +190,8 @@ def verified_table(table, prefix):
 
 
 def _part(raw, visuals, assets):
+    if "<" not in raw and "&" not in raw:
+        return raw
     doc = BeautifulSoup(raw, "html.parser")
     for figure in doc.select("figure"):
         if not figure.select_one("table,svg,img"):
@@ -198,7 +206,13 @@ def _part(raw, visuals, assets):
         else:
             visuals.append(chart.image_record(node, assets, len(assets) + 1))
         node.replace_with(" ")
-    return " ".join(doc.get_text(" ").split())
+    for br in doc.select("br"):
+        br.replace_with("\n")
+    for block in doc.select("p,li,blockquote"):
+        block.insert_after("\n")
+    return "\n".join(
+        " ".join(line.split()) for line in doc.get_text(" ").splitlines() if line.strip()
+    )
 
 
 def require_visual(stem, visuals):
@@ -221,3 +235,17 @@ def normalize_media(passage: str, stem: str, directory: Path | None, *, assets=N
         "visuals": visuals,
         "images": list(assets),
     }
+
+
+def visual_fingerprint(passage, stem, texts, visuals):
+    """Use visible cell values and image digests, independent of generated filenames and header IDs."""
+    base = fingerprint(passage, stem, texts)
+    if not visuals:
+        return base
+    content = []
+    for item in visuals:
+        if item["kind"] == "table":
+            content.append(_grid(BeautifulSoup(item["html"], "html.parser").table))
+        else:
+            content.append(item["file"].removeprefix("eqb-").split("-figure-")[0].split(".")[0])
+    return hashlib.sha256((base + json.dumps(content)).encode()).hexdigest()

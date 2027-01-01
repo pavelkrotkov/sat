@@ -9,6 +9,7 @@ from conftest import add_question
 from satprep.corpus.qbank_fetch import (
     _normalize,
     insert_qbank_row,
+    legacy_text,
     sanitize_table,
 )
 from tests.test_qbank_fetch import DETAIL, META, chart_png
@@ -64,8 +65,8 @@ def test_normalize_preserves_table_as_visual(fig_dirs):
     # the flattened text fallback still reaches the passage (fingerprint
     # stability: the old ingest stored the same stripped text)
     assert "Yield by season" not in row["passage"]
-    assert "Yield by season" in row["_legacy"][0]
-    assert "Spring" in row["_legacy"][0] and "3.1" in row["_legacy"][0]
+    assert "Yield by season" in legacy_text(detail)[0]
+    assert "Spring" in legacy_text(detail)[0] and "3.1" in legacy_text(detail)[0]
 
 
 def test_sanitize_table_drops_scripts_and_foreign_tags():
@@ -443,7 +444,7 @@ def test_extract_visuals_table_text_fallback_preserves_fingerprint(db, fig_dirs)
 
     html = f"<p>The table shows yields.</p>{TABLE_HTML}"
     row = _normalize(dict(DETAIL, stimulus=html), META)
-    remaining, visuals = row["_legacy"][0], row["visuals"]
+    remaining, visuals = legacy_text(dict(DETAIL, stimulus=html))[0], row["visuals"]
     assert len(visuals) == 1
     # all table markup gone; flattened text present
     assert "<table" not in remaining and "<caption" not in remaining
