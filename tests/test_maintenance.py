@@ -260,3 +260,38 @@ def test_check_never_creates_missing_sidecar(learners, sidecar):
     with pytest.raises(ValueError, match="sidecars"):
         run("check", a.profile_id)
     assert _files() == before
+
+
+def test_local_source_blocks_transfer_and_mixed_layout_blocks_ingest(learners):
+    a, _ = learners
+    root = _scrape(a, 1)
+    token = "c" * 32
+    run("check", a.profile_id)
+    before = _files()
+    for action in ("check-transfer", "prepare", "publish"):
+        with pytest.raises(ValueError, match="local or synced"):
+            run(action, a.profile_id, token)
+    assert _files() == before
+    (root / "current").write_text(token)
+    before = _files()
+    for action in ("check", "check-transfer", "ingest", "repair"):
+        with pytest.raises(ValueError, match="local or synced"):
+            run(action, a.profile_id)
+    assert _files() == before
+
+
+def test_live_owner_probe_honors_wal_without_changing_shared_memory(learners):
+    a, b = learners
+    with db_context(a.db_path) as writer:
+        writer.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchall()
+        writer.execute("UPDATE profile_owner SET profile_id=?", (b.profile_id,))
+        writer.commit()
+        before = _files()
+        with pytest.raises(ValueError, match="owner"):
+            run("check-transfer", a.profile_id)
+        assert _files() == before
+        writer.execute("UPDATE profile_owner SET profile_id=?", (a.profile_id,))
+        writer.commit()
+        before = _files()
+        run("check-transfer", a.profile_id)
+        assert _files() == before

@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 import sqlite3
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
@@ -174,15 +175,43 @@ def maintenance_target(profile_id: str) -> Workspace:
     for folder in [workspace.root.parent, *(workspace.root / name for name in PRIVATE_DIRS)]:
         if folder.is_symlink() or not folder.is_dir():
             raise ProfileError(f"Expected private workspace directory: {folder.name}")
-    uri = workspace.db_path.absolute().as_uri() + "?mode=ro"
-    # Avoid creating SQLite sidecars for dry runs, but honor live WAL changes.
-    wal = workspace.db_path.with_suffix(".db-wal")
-    shm = workspace.db_path.with_suffix(".db-shm")
+    with _owner_probe(workspace) as conn:
+        _require_owner(conn, profile_id)
+    return workspace
+
+
+@contextmanager
+def _owner_probe(workspace: Workspace):
+    path = workspace.db_path
+    wal = path.with_suffix(".db-wal")
+    shm = path.with_suffix(".db-shm")
     if wal.is_symlink() or shm.is_symlink() or wal.exists() != shm.exists():
         raise ProfileError("Incomplete or linked SQLite sidecars.")
-    if not wal.exists():
-        uri += "&immutable=1"
-    with closing(sqlite3.connect(uri, uri=True)) as conn:
-        if conn.execute("SELECT profile_id FROM profile_owner").fetchall() != [(profile_id,)]:
-            raise ProfileError("Profile owner mismatch.")
-    return workspace
+    if not wal.exists() or not wal.stat().st_size:
+        uri = path.absolute().as_uri() + "?mode=ro&immutable=1"
+        with closing(sqlite3.connect(uri, uri=True)) as conn:
+            yield conn
+        return
+    # Even a read-only SQLite connection writes read marks to live shared memory.
+    with TemporaryDirectory(dir=workspace.root.parent) as directory:
+        snapshot = Path(directory) / path.name
+        before = path.stat().st_mtime_ns, wal.stat().st_mtime_ns
+        shutil.copyfile(path, snapshot)
+        shutil.copyfile(wal, snapshot.with_suffix(".db-wal"))
+        if before != (path.stat().st_mtime_ns, wal.stat().st_mtime_ns):
+            raise ProfileError("Database changed during preflight. Retry the command.")
+        with closing(sqlite3.connect(snapshot)) as conn:
+            yield conn
+
+
+def _require_owner(conn, profile_id: str) -> None:
+    if database_owner(conn) != profile_id:
+        raise ProfileError("Profile owner mismatch.")
+
+
+@contextmanager
+def maintenance_connection(workspace: Workspace):
+    with db_context(workspace.db_path) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        _require_owner(conn, workspace.profile_id)
+        yield conn

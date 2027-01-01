@@ -14,8 +14,7 @@ from .corpus.clean_bank import read_bank
 from .corpus.fingerprint import fingerprint
 from .corpus.qbank_fetch import insert_qbank_row
 from .corpus.tags import set_rule_tags
-from .db import db_context
-from .profiles import maintenance_target
+from .profiles import maintenance_connection, maintenance_target
 from .training.inventory import ready_questions
 
 POOLS = ("fresh_training", "protected_benchmark")
@@ -107,8 +106,7 @@ def provision(profile_id: str, source: Path, *, refresh: bool = False) -> dict[s
             "Raster images require --extra bank."
         ) from exc
     images = workspace.root / "images"
-    with ExitStack() as rollback, db_context(workspace.db_path) as conn:
-        conn.execute("BEGIN IMMEDIATE")
+    with ExitStack() as rollback, maintenance_connection(workspace) as conn:
         initialized = conn.execute(
             "SELECT 1 FROM questions WHERE source='college_board_question_bank' LIMIT 1"
         ).fetchone()

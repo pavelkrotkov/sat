@@ -13,8 +13,7 @@ from .corpus.archive import export_corpus, restore_corpus
 from .corpus.ingest import ingest_bluebook
 from .corpus.repair import repair_bluebook
 from .corpus.tagger import run_full_tagging
-from .db import db_context
-from .profiles import Workspace, maintenance_target
+from .profiles import Workspace, maintenance_connection, maintenance_target
 from .provision import install_images
 from .training.weakness import compute_weakness
 
@@ -45,12 +44,14 @@ def _batch(root: Path, token: str) -> Path:
     return root / f"batch-{token}"
 
 
-def _inbox(workspace: Workspace) -> Path:
+def _inbox(workspace: Workspace, *, transfer: bool = False) -> Path:
     root = workspace.root / "imports" / "bluebook"
     _validate_source(root, workspace.profile_id)
     current = root / "current"
     if current.is_symlink():
         raise ValueError("Linked Bluebook transfer marker.")
+    if (transfer or current.exists()) and (root / "outputs/wrong_questions.json").exists():
+        raise ValueError("Choose either local or synced Bluebook inputs for this learner.")
     if not current.exists():
         return root
     active = _batch(root, current.read_text())
@@ -59,7 +60,7 @@ def _inbox(workspace: Workspace) -> Path:
 
 
 def _transfer(workspace: Workspace, action: str, token: str) -> None:
-    _inbox(workspace)
+    _inbox(workspace, transfer=True)
     root = workspace.root / "imports" / "bluebook"
     batch = _batch(root, token)
     if action == "prepare":
@@ -120,7 +121,7 @@ def _update(workspace: Workspace, archive: Path, action: str) -> None:
     root = _inbox(workspace)
     records, assets = _source(root)
     operation = ingest_bluebook if action == "ingest" else repair_bluebook
-    with ExitStack() as rollback, db_context(workspace.db_path) as conn:
+    with ExitStack() as rollback, maintenance_connection(workspace) as conn:
         stats = operation(conn, records=records, snapshots=root / "artifacts/html")
         run_full_tagging(conn)
         install_images(workspace.root / "images", assets, rollback)
@@ -132,9 +133,10 @@ def _update(workspace: Workspace, archive: Path, action: str) -> None:
 
 def run(action: str, profile_id: str, filename: str | None = None) -> None:
     workspace = maintenance_target(profile_id)
-    if action == "check":
+    if action in ("check", "check-transfer"):
         workspace.archive()
-        print(f"Target {workspace.nickname} ({profile_id}) → {_inbox(workspace)}")
+        inbox = _inbox(workspace, transfer=action == "check-transfer")
+        print(f"Target {workspace.nickname} ({profile_id}) → {inbox}")
         return
     if action in ("prepare", "publish"):
         _transfer(workspace, action, filename or "")
@@ -143,7 +145,7 @@ def run(action: str, profile_id: str, filename: str | None = None) -> None:
     if action in ("ingest", "repair"):
         _update(workspace, archive, action)
         return
-    with db_context(workspace.db_path) as conn:
+    with maintenance_connection(workspace) as conn:
         if action == "analyze":
             compute_weakness(conn)
             print("Analysis complete.")
@@ -158,6 +160,7 @@ def main() -> None:
     sub = parser.add_subparsers(dest="action", required=True)
     for action in (
         "check",
+        "check-transfer",
         "prepare",
         "publish",
         "ingest",

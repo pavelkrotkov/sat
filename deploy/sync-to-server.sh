@@ -22,7 +22,7 @@ done
 
 remote() {
     case "$1" in
-        check|ingest|analyze) [[ $# == 1 ]] || die "unexpected argument" ;;
+        check-transfer|ingest|analyze) [[ $# == 1 ]] || die "unexpected argument" ;;
         prepare|publish) [[ ${2:-} =~ ^[a-f0-9]{32}$ ]] || die "invalid transfer ID" ;;
         *) die "unknown remote action" ;;
     esac
@@ -30,7 +30,7 @@ remote() {
 }
 
 TARGET="$USER@$HOST:$REMOTE/data/profiles/$PROFILE/imports/bluebook/"
-remote check
+remote check-transfer
 printf 'Bluebook JSON, HTML and images from %s to %s\n' "$PWD" "$TARGET"
 if [[ ${3:-} != --apply ]]; then
     echo 'Dry run only. Verify the nickname and ID before repeating with --apply.'

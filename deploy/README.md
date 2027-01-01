@@ -54,15 +54,21 @@ deploy/sync-to-server.sh "$id" "$source" --apply
 
 The server needs an installed `.venv`. Set `SATPREP_USER` or
 `SATPREP_REMOTE_DIR` to override the login or relative repo path (`dev/sat`).
-Each run checks the destination before transfer. Apply uses Python 3 on the
+Each run checks the destination before transfer. With a nonempty SQLite WAL,
+preflight temporarily copies the database and WAL under `data/profiles/`
+to avoid changing live shared memory. Retry if a write interrupts this check.
+Apply uses Python 3 on the
 source machine to name a fresh batch within the learner's `imports/bluebook/`.
 Only after a successful copy and source check does the server switch
 `current` to the new batch and run ingest and analysis. Repeat after an
 interruption. Incomplete and older batch directories stay local and consume
 space, including in backups. No database is transferred.
 
-For local maintenance without sync the same marked source layout belongs inside
-`data/profiles/<id>/imports/bluebook/`. On the server run:
+Choose one layout per learner in `data/profiles/<id>/imports/bluebook/`.
+Local maintenance reads the marked source directly from this directory.
+Sync manages its own `batch-<id>/` directories and a `current` pointer.
+A direct `outputs/wrong_questions.json` blocks sync, and ingest and repair
+refuse mixed layouts. On the server run:
 
 ```sh
 uv run python -m satprep.maintenance check "$id"
