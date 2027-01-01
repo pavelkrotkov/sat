@@ -19,7 +19,7 @@ from urllib.parse import quote
 
 from bs4 import BeautifulSoup
 
-from . import config
+from . import config, profiles
 from .analytics import full_dashboard
 from .corpus.archive import export_corpus, resolve_archive_path, restore_corpus
 from .corpus.audit import audit_bluebook, audit_passes
@@ -160,12 +160,18 @@ def _interactive_answer() -> tuple[str, int]:
     return letter, conf
 
 
+def _practice_db(args):
+    if getattr(args, "cmd", None) == "profile":
+        return db_context(profiles.resolve_profile(args.profile_id).db_path)
+    return db_context()
+
+
 def cmd_drill(args) -> None:
     mode = args.mode or "targeted_drill"
     # One connection for the whole drill: selection, every answer, scoring and
     # the review pass are one unit of work, so an interrupted drill does not
     # leave a session row behind with orphaned attempts.
-    with db_context() as conn:
+    with _practice_db(args) as conn:
         _run_drill(conn, mode, args)
 
 
@@ -218,7 +224,8 @@ def _run_drill(conn, mode: str, args) -> None:
     sess = create_session(conn, mode=mode, count=args.count, seed=args.seed, focus_tag=args.focus)
     plan, questions = sess["plan"], sess["questions"]
     if not questions:
-        print("No questions available for this mode. Run 'satprep ingest' first.")
+        hint = "" if getattr(args, "cmd", None) == "profile" else " Run 'satprep ingest' first."
+        print(f"No questions available for this mode.{hint}")
         return
     sid = plan["session_id"]
     print(f"\n== {mode} | session {sid} | {len(questions)} questions ==\n")
@@ -610,7 +617,7 @@ def cmd_remediate(args) -> None:
 
 
 def cmd_stats(args) -> None:
-    with db_context() as conn:
+    with _practice_db(args) as conn:
         d = full_dashboard(conn)
     print(json.dumps(d["corpus"], indent=2))
     print("\ntop skill risks:")
@@ -684,6 +691,46 @@ def cmd_serve(args) -> None:
     )
 
 
+def _drill_options(sp: argparse.ArgumentParser) -> None:
+    sp.add_argument("--count", type=int, default=config.DEFAULT_DRILL_SIZE)
+    sp.add_argument(
+        "--mode",
+        default="targeted_drill",
+        choices=["targeted_drill", "error_clinic", "transfer_drill", "hard_mixed"],
+    )
+    sp.add_argument("--focus", default=None, help="focus reasoning tag")
+    sp.add_argument("--seed", default=None)
+    sp.set_defaults(func=cmd_drill)
+
+
+def _profile_options(parser: argparse.ArgumentParser) -> None:
+    sub = parser.add_subparsers(dest="operation", required=True)
+    sub.add_parser("list").set_defaults(func=cmd_profile)
+    create = sub.add_parser("create")
+    create.add_argument("nickname")
+    create.set_defaults(func=cmd_profile)
+    rename = sub.add_parser("rename")
+    rename.add_argument("profile_id")
+    rename.add_argument("nickname")
+    rename.set_defaults(func=cmd_profile)
+    drill = sub.add_parser("drill")
+    drill.add_argument("profile_id")
+    _drill_options(drill)
+    stats = sub.add_parser("stats")
+    stats.add_argument("profile_id")
+    stats.set_defaults(func=cmd_stats)
+
+
+def cmd_profile(args) -> None:
+    if args.operation == "list":
+        for workspace in profiles.list_profiles():
+            print(workspace.profile_id, workspace.nickname)
+    elif args.operation == "create":
+        print(profiles.create_profile(args.nickname).profile_id)
+    else:
+        profiles.resolve_profile(args.profile_id).rename(args.nickname)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="satprep", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
@@ -708,16 +755,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("analyze", help="compute weakness profile")
     sp.set_defaults(func=cmd_analyze)
 
-    sp = sub.add_parser("drill", help="run a drill in the terminal")
-    sp.add_argument("--count", type=int, default=config.DEFAULT_DRILL_SIZE)
-    sp.add_argument(
-        "--mode",
-        default="targeted_drill",
-        choices=["targeted_drill", "error_clinic", "transfer_drill", "hard_mixed"],
-    )
-    sp.add_argument("--focus", default=None, help="focus reasoning tag")
-    sp.add_argument("--seed", default=None)
-    sp.set_defaults(func=cmd_drill)
+    _drill_options(sub.add_parser("drill", help="run a drill in the terminal"))
+    _profile_options(sub.add_parser("profile", help="manage or practice in isolated workspaces"))
 
     sp = sub.add_parser("benchmark", help="protected fresh-question benchmark")
     sp.add_argument("--count", type=int, default=8)
@@ -854,8 +893,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv=None) -> int:
-    args = build_parser().parse_args(argv)
-    args.func(args)
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    try:
+        args.func(args)
+    except profiles.ProfileError as exc:
+        parser.error(str(exc))
     return 0
 
 
