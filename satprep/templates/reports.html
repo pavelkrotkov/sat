@@ -11,7 +11,7 @@
     <p class="callout" role="status">{{ status_message }}</p>
   {% endif %}
 
-  <form method="post" action="/reports/generate">
+  <form method="post" action="{{ prefix }}/reports/generate">
     {% if generation_in_progress %}
       <button class="btn" type="submit" disabled>Generation in progress…</button>
     {% else %}
@@ -21,7 +21,7 @@
 
   {% if report %}
     <div class="btn-row">
-      <a class="btn" href="{{ report.url }}">Open the latest report</a>
+      <a class="btn" href="{{ prefix }}{{ report.url }}">Open the latest report</a>
     </div>
     <p class="muted">{{ report.name }} · generated {{ report.generated }}</p>
   {% else %}

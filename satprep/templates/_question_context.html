@@ -21,7 +21,7 @@
    The key is never revealed for an unsubmitted question: key_letter is
    empty until the caller sets it.
 #}
-{% import "_visuals.html" as vx %}
+{% import "_visuals.html" as vx with context %}
 <article class="question-context">
   {% if ctx.passage %}<div class="passage">{% for p in ctx.passage.split('\n') %}<p>{{ p }}</p>{% endfor %}</div>{% endif %}
   {{ vx.visuals_block(ctx.visuals, ctx.images) }}
