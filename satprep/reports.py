@@ -27,6 +27,7 @@ from pathlib import Path
 from .clock import utc_now
 from .config import REPO_ROOT
 from .db import connect, db_context
+from .profiles import database_owner
 from .report_coaching import render_report
 
 REPORTS_DIR = REPO_ROOT / "data" / "reports"
@@ -345,10 +346,26 @@ def _validate_report_name(name: str | Path) -> str:
     return value
 
 
+def _reports_dir(conn, override: Path | None = None) -> Path:
+    owner = database_owner(conn)
+    if owner is None:
+        return Path(override or REPORTS_DIR)
+    database = _db_file_path(conn)
+    if not database or Path(database).parent.name != owner:
+        raise ValueError("Report database does not match its owner.")
+    directory = Path(database).parent / "reports"
+    if override is not None and Path(override) != directory:
+        raise ValueError("Reports must stay in the learner's reports directory.")
+    return directory
+
+
 def _report_path(name: str, reports_dir: Path) -> Path:
-    base = reports_dir.resolve()
-    path = (base / _validate_report_name(name)).resolve()
-    if path.parent != base:
+    path = reports_dir / _validate_report_name(name)
+    if (
+        reports_dir.is_symlink()
+        or path.is_symlink()
+        or (path.exists() and path.stat().st_nlink != 1)
+    ):
         raise ValueError("report path escaped the reports directory")
     return path
 
@@ -420,6 +437,7 @@ def generate_error_report(
     if after_attempt_id < 0 or through_attempt_id < after_attempt_id:
         raise ValueError("attempt interval must satisfy 0 <= after <= through")
     _abort_if_lost(abort_event)
+    reports_dir = _reports_dir(conn, reports_dir)
     window = conn.execute(
         """SELECT COUNT(*) AS total,
                   COALESCE(SUM(CASE WHEN COALESCE(mode, '') != 'historical' THEN 1 ELSE 0 END), 0) AS eligible
@@ -449,7 +467,6 @@ def generate_error_report(
         )
     generated_at = utc_now()
     name = out_name or _default_report_name(uuid.uuid4().hex[:8])
-    reports_dir = Path(reports_dir or REPORTS_DIR)
     if conn.execute(
         "SELECT 1 FROM report_runs WHERE status='completed' AND report_name=? LIMIT 1", (name,)
     ).fetchone():
@@ -752,9 +769,10 @@ def latest_report(conn=None) -> Path | None:
     if conn is None:
         with db_context() as owned:
             return latest_report(owned)
+    directory = _reports_dir(conn)
     for row in _completed_rows(conn):
         try:
-            path = _report_path(row["report_name"], REPORTS_DIR)
+            path = _report_path(row["report_name"], directory)
         except (TypeError, ValueError):
             continue
         if path.is_file():
@@ -767,9 +785,10 @@ def report_meta(conn=None) -> dict | None:
     if conn is None:
         with db_context() as owned:
             return report_meta(owned)
+    directory = _reports_dir(conn)
     for row in _completed_rows(conn):
         try:
-            path = _report_path(row["report_name"], REPORTS_DIR)
+            path = _report_path(row["report_name"], directory)
         except (TypeError, ValueError):
             continue
         if not path.is_file():
@@ -782,6 +801,16 @@ def report_meta(conn=None) -> dict | None:
             "wrong_count": row["wrong_count"],
         }
     return None
+
+
+def completed_report_path(conn, name: str) -> Path | None:
+    if not is_completed_report(conn, name):
+        return None
+    try:
+        path = _report_path(name, _reports_dir(conn))
+    except ValueError:
+        return None
+    return path if path.is_file() else None
 
 
 def is_completed_report(conn, name: str) -> bool:

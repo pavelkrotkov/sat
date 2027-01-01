@@ -7,6 +7,7 @@ traces).
 
 import json
 import os
+from pathlib import Path
 
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
@@ -73,11 +74,6 @@ def get_conn():
         yield conn
 
 
-def _learner_conn(request: Request):
-    with db_context(request.state.workspace.db_path) as conn:
-        yield conn
-
-
 def _commit(conn) -> None:
     """Make a handler's writes durable before its response leaves."""
     conn.commit()
@@ -117,8 +113,9 @@ def start_drill(request: Request, conn=Conn):
     )
 
 
-def _require_visible(images, visuals):
-    if images or any(v["kind"] == "image" for v in visuals):
+def _require_visible(workspace, images, visuals):
+    names = [v["file"] for v in visuals if v["kind"] == "image"] if visuals else images
+    if any(family.figure_path(workspace, Path(name).name) is None for name in names):
         raise HTTPException(
             409,
             "This drill needs figures that are unavailable in household mode. No answer was recorded.",
@@ -141,7 +138,7 @@ def begin(
         if not sess["questions"]:
             raise HTTPException(409, "No questions available for this drill.")
         for item in sess["questions"]:
-            _require_visible(item["images"], item["visuals"])
+            _require_visible(request.state.workspace, item["images"], item["visuals"])
     sid = sess["plan"]["session_id"]
     _commit(conn)
     return RedirectResponse(f"/question/{sid}/0", status_code=303)
@@ -164,7 +161,7 @@ def question(request: Request, sid: str, idx: int, conn=Conn):
     if q is None:
         return RedirectResponse("/start", status_code=303)
     if request and hasattr(request.state, "workspace"):
-        _require_visible(q.images, q.visuals)
+        _require_visible(request.state.workspace, q.images, q.visuals)
     return templates.TemplateResponse(
         request,
         "question.html",
@@ -209,7 +206,7 @@ def answer(
         q = load_question(conn, question_id)
         if q is None:
             raise HTTPException(404)
-        _require_visible(q.images, q.visuals)
+        _require_visible(request.state.workspace, q.images, q.visuals)
     submit_answer(conn, sid, question_id, letter, confidence, elapsed_ms)
     _commit(conn)
     state = session_progress(conn, sid)
@@ -488,7 +485,7 @@ def admin_tags_save(
 # disposable rendering, so the route never shells out to a generator script.
 
 
-@legacy.get("/reports", response_class=HTMLResponse)
+@practice.get("/reports", response_class=HTMLResponse)
 def reports_index(request: Request, conn=Conn):
     status = request.query_params.get("status", "") if request else ""
     messages = {
@@ -509,7 +506,7 @@ def reports_index(request: Request, conn=Conn):
     )
 
 
-@legacy.post("/reports/generate")
+@practice.post("/reports/generate")
 def reports_generate(request: Request, conn=Conn):
     result = reports_mod.run_report_generation(conn)
     if result.status == reports_mod.COMPLETED and result.report_name:
@@ -524,27 +521,24 @@ def reports_generate(request: Request, conn=Conn):
     return RedirectResponse(f"/reports?status={status}", status_code=303)
 
 
-@legacy.get("/reports/{name}")
+@practice.get("/reports/{name}")
 def reports_serve(request: Request, name: str, conn=Conn):
-    # Serve only a report registered by a completed run. This is stricter than
-    # trusting the newest filesystem mtime: orphaned HTML is never latest.
-    base = reports_mod.REPORTS_DIR.resolve()
-    if not reports_mod.is_completed_report(conn, name):
+    path = reports_mod.completed_report_path(conn, name)
+    if path is None:
         raise HTTPException(status_code=404)
-    if "/" in name or "\\" in name or not name.endswith(".html"):
-        raise HTTPException(status_code=404)
-    path = (base / name).resolve()
-    # Exact parent match: a symlink or mount point under data/ that resolves
-    # outside the reports dir fails the equality check (startswith would pass it).
-    if path.parent != base or not path.is_file():
-        raise HTTPException(status_code=404)
-    return FileResponse(path, media_type="text/html")
+    return FileResponse(
+        path,
+        media_type="text/html",
+        headers={
+            "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+        },
+    )
 
 
 def create_app(*, household: bool):
     if household:
         app = family.create_app(practice, templates)
-        app.dependency_overrides[get_conn] = _learner_conn
+        app.dependency_overrides[get_conn] = family.learner_conn
     else:
         app = FastAPI(title="satprep", docs_url=None, redoc_url=None)
         app.include_router(practice)
