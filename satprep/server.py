@@ -307,6 +307,9 @@ def results(request: Request, sid: str, conn=Conn):
         return RedirectResponse("/start", status_code=303)
     if state.next_index is not None:
         return RedirectResponse(_next_url(sid, state), status_code=303)
+    if state.mode == "introduction":
+        plan = onboarding.practice_plan(conn, request.state.workspace, sid)
+        return templates.TemplateResponse(request, "intro_results.html", {"sid": sid, **plan})
     summary = complete_session(conn, sid)
     comparison = session_comparison(conn, sid, summary)
     return templates.TemplateResponse(
@@ -318,6 +321,22 @@ def results(request: Request, sid: str, conn=Conn):
             "comparison": comparison,
         },
     )
+
+
+@practice.post("/introduction/{sid}/practice")
+def practice_after_intro(request: Request, sid: str, conn=Conn):
+    workspace = _context(request)["learner"]
+    state = session_progress(conn, sid)
+    if not workspace or not state or state.mode != "introduction" or state.next_index is not None:
+        raise HTTPException(409, "Finish your introduction first.")
+    plan = onboarding.practice_plan(conn, workspace, sid)
+    if not plan["questions"]:
+        raise HTTPException(409, "No practice questions available.")
+    for q in plan["questions"]:
+        _require_visible(workspace, q.images, q.visuals)
+    drill = onboarding.start_practice(conn, plan["questions"])
+    _commit(conn)
+    return RedirectResponse(f"/question/{drill}/0", status_code=303)
 
 
 @practice.get("/review/{sid}", response_class=HTMLResponse)

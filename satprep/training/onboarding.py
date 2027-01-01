@@ -1,8 +1,12 @@
 """Profile-local choices and resumable introduction delivery."""
 
+import random
+
 from .. import ALGO_VERSION
+from ..analytics import domain_evidence
 from ..ids import opaque_id
-from .introduction import plan_introduction
+from .introduction import PER_DOMAIN, plan_introduction
+from .inventory import usable_questions
 from .sampler import persist_session
 
 
@@ -15,6 +19,19 @@ def can_start(conn, workspace):
         UNION ALL SELECT 1 FROM sqlite_schema WHERE name='onboarding'
         LIMIT 1
     """).fetchone()
+
+
+def _save_plan(conn, sid, mode, ids):
+    return persist_session(
+        conn,
+        {
+            "session_id": sid,
+            "mode": mode,
+            "seed": sid,
+            "algo_version": ALGO_VERSION,
+            "items": [{"question_id": qid} for qid in ids],
+        },
+    )
 
 
 def start(conn, workspace, *, grade, goals, skip):
@@ -31,16 +48,7 @@ def start(conn, workspace, *, grade, goals, skip):
         plan = plan_introduction(conn, workspace.root / "images", seed=sid)
         if not plan.question_ids:
             raise ValueError("Not enough fresh questions for the introduction.")
-        persist_session(
-            conn,
-            {
-                "session_id": sid,
-                "mode": "introduction",
-                "seed": sid,
-                "algo_version": ALGO_VERSION,
-                "items": [{"question_id": qid} for qid in plan.question_ids],
-            },
-        )
+        _save_plan(conn, sid, "introduction", plan.question_ids)
 
     conn.execute("""CREATE TABLE onboarding (
         id INTEGER PRIMARY KEY CHECK(id=1),
@@ -52,3 +60,25 @@ def start(conn, workspace, *, grade, goals, skip):
         "INSERT INTO onboarding(id, grade, goals) VALUES(1, ?, ?)", (grade.strip(), goals.strip())
     )
     return sid
+
+
+def practice_plan(conn, workspace, sid):
+    evidence = domain_evidence(conn, sid)
+    priority = max(evidence, key=lambda d: (d["attempted"] - d["correct"], d["low_conf_right"]))
+    focus = (
+        priority["domain"]
+        if priority["attempted"] > priority["correct"] or priority["low_conf_right"]
+        else None
+    )
+    questions = usable_questions(conn, workspace.root / "images", ("fresh_training",))
+    candidates = [
+        q for q in questions if not q.seen_benchmark and (not focus or q.official_domain == focus)
+    ]
+    attempted = {r[0] for r in conn.execute("SELECT DISTINCT question_id FROM attempts")}
+    random.Random(sid).shuffle(candidates)
+    candidates.sort(key=lambda q: q.id in attempted)
+    return {"domains": evidence, "focus": focus, "questions": candidates[:PER_DOMAIN]}
+
+
+def start_practice(conn, questions):
+    return _save_plan(conn, opaque_id(), "targeted_drill", (q.id for q in questions))

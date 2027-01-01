@@ -1,11 +1,14 @@
+import pytest
 from bs4 import BeautifulSoup
 from conftest import add_attempt
 from test_family import Browser
 from test_introduction import item
 
-from satprep import config, profiles, server
+from satprep import analytics, config, profiles, server
 from satprep.db import db_context
+from satprep.training.progress import session_progress
 from satprep.training.sampler import select_drill
+from satprep.training.sessions import submit_answer
 
 pytest_plugins = ["test_family"]
 
@@ -15,7 +18,7 @@ def prepare(app):
     with db_context(learner.db_path) as conn:
         for domain in config.OFFICIAL_DOMAINS:
             for n in range(6):
-                item(conn, domain, n, rationale="Secret explanation")
+                item(conn, domain, n, rationale="Secret explanation", tags=["synthetic"])
         item(conn, domain, "reserved", pool="protected_benchmark")
     browser = Browser(app)
     return learner, browser, browser.login(learner.profile_id, "765432")
@@ -27,10 +30,14 @@ def check_paused(browser, base, sid, index, learner):
         assert browser.visit(base + url, 303) == path
     assert sid not in browser.visit(base + "/history")
     assert sid not in browser.visit(base + "/progress")
+    browser.visit(f"{base}/introduction/{sid}/practice", 409, action="practice")
     generated = browser.visit(base + "/reports/generate", 303, action="review")
     assert generated == base + "/reports?status=empty"
     with db_context(learner.db_path) as conn:
         assert not conn.execute("SELECT 1 FROM attempts").fetchone()
+        assert not analytics.domain_evidence(conn)
+        assert not analytics.practice_profile(conn, "tag")
+        assert not analytics.next_action(conn)["focus_tag"]
         assert not select_drill(conn, "targeted_drill")["items"]
     browser.app = server.create_app(household=True)
     home = BeautifulSoup(browser.visit(base + "/"), "html.parser")
@@ -62,6 +69,20 @@ def test_untimed_intro_withholds_feedback_until_last_answer(app, parent):
         if index in (7, 15):
             check_paused(browser, base, sid, index + 1, learner)
     assert path == results
+    page = BeautifulSoup(browser.visit(results), "html.parser")
+    assert "limited evidence" in page.text
+    assert "median time" not in page.text
+    assert sorted([td.text for td in row.select("td")] for row in page.select("tbody tr")) == [
+        ["5", "6", "0"],
+        *[["6", "6", "0"]] * 3,
+    ]
+    browser.visit(results)
+    report = browser.visit(base + "/reports/generate", 303, action="review")
+    assert "untimed" in browser.visit(report)
+    assert (
+        browser.visit(base + "/reports/generate", 303, action="review")
+        == base + "/reports?status=empty"
+    )
     assert "Secret explanation" in browser.visit(base + "/review/" + sid)
     with db_context(learner.db_path) as conn:
         assert tuple(conn.execute("SELECT grade,goals FROM onboarding").fetchone()) == (
@@ -127,3 +148,52 @@ def test_empty_bank_explains_shortages_and_can_skip(app, parent):
     assert "Start drill" in browser.visit(base + "/")
     with db_context(learner.db_path) as conn:
         assert not conn.execute("SELECT 1 FROM sessions").fetchone()
+
+
+@pytest.mark.parametrize("letter, confidence", [("A", 3), ("A", 1), ("B", 3)])
+def test_intro_plan_uses_completed_profile_evidence_only(app, parent, letter, confidence):
+    learner, browser, base = prepare(app)
+    results = browser.visit(base + "/introduction", 303, action="start")
+    sid = results.split("/")[-1]
+    domain = config.OFFICIAL_DOMAINS[-1]
+    with db_context(learner.db_path) as conn:
+        ids = session_progress(conn, sid).ids
+        focus_id = conn.execute(
+            "SELECT id FROM questions WHERE official_domain=? AND pool='fresh_training' LIMIT 1",
+            (domain,),
+        ).fetchone()[0]
+        for qid in ids:
+            choice, rating = (letter, confidence) if qid == focus_id else ("A", 3)
+            submit_answer(conn, sid, qid, choice, rating, 99000)
+        fresh = item(conn, domain, "new")
+        item(conn, domain, "missing", images=["missing.png"])
+        assert analytics.practice_profile(conn, "tag")[0]["seen"] == 24
+        assert analytics.recent_session_scores(conn) == []
+        assert analytics.trend_by_tag(conn) == []
+        assert all(b["n"] == 0 for b in analytics.transfer_performance(conn).values())
+
+    page = BeautifulSoup(browser.visit(results), "html.parser")
+    focus = letter == "B" or confidence == 1
+    if focus:
+        assert page.select_one(".next-up strong").text == domain
+        review = browser.visit(page.select_one("a[href*='/review/']")["href"])
+        assert "Secret explanation" in review
+    else:
+        assert "mixed drill" in page.text
+    form = page.select_one("form[action$='/practice']")
+    drill = browser.visit(form["action"], 303, action="practice")
+    assert "timer" in browser.visit(drill)
+    with db_context(learner.db_path) as conn:
+        practice_ids = session_progress(conn, drill.split("/")[-2]).ids
+        assert len(set(practice_ids)) == 6
+        assert practice_ids[0] == fresh
+        assert set(practice_ids) <= {*ids, fresh}
+        if focus:
+            domain_ids = conn.execute("SELECT id FROM questions WHERE official_domain=?", (domain,))
+            assert set(practice_ids) <= {r[0] for r in domain_ids}
+    admin, manage = parent
+    admin.visit(manage, 303, nickname="Two", pin="987654")
+    second = next(p for p in profiles.list_profiles() if p != learner)
+    with db_context(second.db_path) as conn:
+        assert not analytics.domain_evidence(conn)
+        assert not analytics.practice_profile(conn, "tag")

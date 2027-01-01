@@ -210,6 +210,8 @@ def _display_time(value: str | None) -> str:
 
 
 def _time_label(time_ms) -> str:
+    if time_ms is None:
+        return "untimed"
     try:
         seconds = max(0, int(time_ms or 0)) // 1000
     except (TypeError, ValueError):
