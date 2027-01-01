@@ -160,8 +160,12 @@ def _interactive_answer() -> tuple[str, int]:
     return letter, conf
 
 
+def _profile_mode(args) -> bool:
+    return getattr(args, "cmd", None) == "profile"
+
+
 def _practice_db(args):
-    if getattr(args, "cmd", None) == "profile":
+    if _profile_mode(args):
         return db_context(profiles.resolve_profile(args.profile_id).db_path)
     return db_context()
 
@@ -224,8 +228,11 @@ def _run_drill(conn, mode: str, args) -> None:
     sess = create_session(conn, mode=mode, count=args.count, seed=args.seed, focus_tag=args.focus)
     plan, questions = sess["plan"], sess["questions"]
     if not questions:
-        hint = "" if getattr(args, "cmd", None) == "profile" else " Run 'satprep ingest' first."
-        print(f"No questions available for this mode.{hint}")
+        if _profile_mode(args):
+            conn.rollback()
+            print("No questions available for this mode.")
+        else:
+            print("No questions available for this mode. Run 'satprep ingest' first.")
         return
     sid = plan["session_id"]
     print(f"\n== {mode} | session {sid} | {len(questions)} questions ==\n")
@@ -620,12 +627,18 @@ def cmd_stats(args) -> None:
     with _practice_db(args) as conn:
         d = full_dashboard(conn)
     print(json.dumps(d["corpus"], indent=2))
+    if _profile_mode(args):
+        skills, tags = d["practice_skills"], d["practice_tags"]
+        skill_key = tag_key = "name"
+    else:
+        skills, tags = d["skills"], d["tags"]
+        skill_key, tag_key = "skill", "tag"
     print("\ntop skill risks:")
-    for s in d["skills"][:8]:
-        print(f"  {s['risk_score']:5.1f}  {s['skill']:<32} {s['correct']}/{s['seen']}")
+    for s in skills[:8]:
+        print(f"  {s['risk_score']:5.1f}  {s[skill_key]:<32} {s['correct']}/{s['seen']}")
     print("\ntop reasoning-tag risks:")
-    for t in d["tags"][:10]:
-        print(f"  {t['risk_score']:5.1f}  {t['tag']:<36} {t['correct']}/{t['seen']}")
+    for t in tags[:10]:
+        print(f"  {t['risk_score']:5.1f}  {t[tag_key]:<36} {t['correct']}/{t['seen']}")
     print("\ntransfer:")
     print(json.dumps(d["transfer"], indent=2))
     if d.get("recent_trend"):

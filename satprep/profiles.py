@@ -79,5 +79,8 @@ def resolve_profile(profile_id: str) -> Workspace:
             continue
         if not workspace.db_path.is_file():
             raise ProfileError("Profile database missing.")
+        info = workspace.db_path.stat()
+        if info.st_size == 0 or info.st_nlink != 1:
+            raise ProfileError("Profile database must be nonempty and private to one learner.")
         return workspace
     raise ProfileError("Unknown profile ID. Use 'satprep profile list' to find the full ID.")

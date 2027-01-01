@@ -34,7 +34,11 @@ def test_same_nickname_rename_preserves_private_files_and_practice(registry, mon
     cli.main(["profile", "drill", first, "--count", "1"])
     capsys.readouterr()
     cli.main(["profile", "stats", first])
-    assert '"attempts_total": 1' in capsys.readouterr().out
+    stats = capsys.readouterr().out
+    assert '"attempts_total": 1' in stats
+    risk_rows = stats.split("transfer:")[0].splitlines()
+    for entity in ("Inferences", "scope_shift"):
+        assert any(row.split()[1:] == [entity, "0/1"] for row in risk_rows)
 
     listing = subprocess.check_output(
         [
@@ -156,3 +160,31 @@ def test_failed_profile_creation_removes_only_staged_files(registry, monkeypatch
     assert list((registry / "profiles").iterdir()) == [existing.root]
     assert marker.read_text() == "preserved"
     assert profiles.resolve_profile(existing.profile_id).nickname == "Existing"
+
+
+def test_empty_profile_drill_does_not_leave_a_session(registry, capsys):
+    workspace = profiles.create_profile("Empty")
+    cli.main(["profile", "drill", workspace.profile_id])
+    assert "No questions" in capsys.readouterr().out
+    with db_context(workspace.db_path) as conn:
+        assert conn.execute("SELECT 1 FROM sessions").fetchone() is None
+
+
+def test_empty_database_is_not_silently_reinitialized(registry, monkeypatch):
+    workspace = profiles.create_profile("Empty")
+    workspace.db_path.write_bytes(b"")
+    forbid_sqlite(monkeypatch)
+    with pytest.raises(SystemExit):
+        cli.main(["profile", "stats", workspace.profile_id])
+    assert workspace.db_path.stat().st_size == 0
+
+
+def test_hard_linked_database_rejected_for_both_learners(registry, monkeypatch):
+    first = profiles.create_profile("First")
+    second = profiles.create_profile("Second")
+    second.db_path.unlink()
+    second.db_path.hardlink_to(first.db_path)
+    forbid_sqlite(monkeypatch)
+    for workspace in (first, second):
+        with pytest.raises(SystemExit):
+            cli.main(["profile", "drill", workspace.profile_id])
