@@ -345,10 +345,13 @@ def test_failed_profile_publication_preserves_credentials_and_sessions(app, pare
     student.login(learner.profile_id, "765432")
 
 
-def test_rejected_credential_commit_restores_filesystem(parent, monkeypatch):
+def test_rejected_credential_commit_restores_filesystem(app, parent, monkeypatch):
     admin, manage = parent
     (learner,) = profiles.list_profiles()
     connect = sqlite3.connect
+
+    student = Browser(app)
+    base = student.login(learner.profile_id, "765432")
 
     def deny_commit(action, operation, *args):
         if action == sqlite3.SQLITE_TRANSACTION and operation == "COMMIT":
@@ -368,4 +371,5 @@ def test_rejected_credential_commit_restores_filesystem(parent, monkeypatch):
                 admin.visit(manage, profile_id=owner, nickname="Changed", pin="432109")
     assert profiles.list_profiles() == [learner]
     assert learner.nickname == "One"
+    student.visit(base + "/")
     admin.login(learner.profile_id, "765432")
