@@ -887,12 +887,12 @@ def test_legacy_svg_is_repaired_on_delivery_only(students):
     namespace = 'xmlns="http://www.w3.org/2000/svg"'
     raw = (
         '<?xml version="1.0"?>'
-        + f'<svg {namespace} width="80" {namespace}><text>1&ndash;2&deg; &amp; 3</text></svg>'
+        + f'<svg {namespace} width="80" {namespace}><text>1&ndash;2&deg; &amp; 3<![CDATA[&nbsp;]]></text></svg>'
     )
     path = learner.root / "images/graph.svg"
     path.write_text(raw)
     svg = browser.visit(base + "/figures/graph.svg")
-    assert ElementTree.fromstring(svg)[0].text == "1–2° & 3"
+    assert ElementTree.fromstring(svg)[0].text == "1–2° & 3&nbsp;"
     assert browser.headers["content-type"] == "image/svg+xml"
     assert "sandbox" in browser.headers["content-security-policy"]
     assert path.read_text() == raw

@@ -22,8 +22,8 @@ import re
 from dataclasses import dataclass, field
 
 _VISUAL_PROMPT = re.compile(
-    r"\b(?:according to|based on|(?:data|information) (?:from|in)|the text and|shown in) "
-    r"the (?:table|graph|chart|scatterplot|diagram|figure)\b",
+    r"\b(?:according to|based on|(?:data|information) (?:from|in)|the text and|shown in|describes?) "
+    r"the (?:table|graph|chart|scatterplot|diagram|figure)s?\b",
     re.IGNORECASE,
 )
 

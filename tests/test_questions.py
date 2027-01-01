@@ -180,7 +180,13 @@ def test_question_is_distinct_from_parsed_question():
 
 
 @pytest.mark.parametrize(
-    "prompt", ["According to the graph", "Based on the graph", "As shown in the table"]
+    "prompt",
+    [
+        "According to the graph",
+        "Based on the graph",
+        "As shown in the table",
+        "Which describes the tables",
+    ],
 )
 def test_visual_prompts_with_flattened_text_are_excluded_until_restored(db, prompt):
     conn, _ = db

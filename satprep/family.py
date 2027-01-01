@@ -268,12 +268,16 @@ def _svg_bytes(path: Path) -> bytes:
         raw = prefix + (root + start).replace(namespace, b"", 1) + sep + rest
 
     def numeric(match):
+        if match[1] is None:
+            return match[0]
         name = match[1].decode("ascii")
         if name in {"amp", "lt", "gt", "quot", "apos"} or name not in name2codepoint:
             return match[0]
         return f"&#{name2codepoint[name]};".encode("ascii")
 
-    return re.sub(rb"&([A-Za-z][A-Za-z0-9]+);", numeric, raw)
+    return re.sub(
+        rb"<!\[CDATA\[.*?\]\]>|<!--.*?-->|&([A-Za-z][A-Za-z0-9]+);", numeric, raw, flags=re.S
+    )
 
 
 @router.get("/parent/{scope}")
