@@ -9,12 +9,13 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 
 from .config import OFFICIAL_DOMAINS
+from .corpus.archive import export_corpus
 from .corpus.clean_bank import read_bank
 from .corpus.fingerprint import fingerprint
 from .corpus.qbank_fetch import insert_qbank_row
 from .corpus.tags import set_rule_tags
 from .db import db_context
-from .profiles import resolve_profile
+from .profiles import maintenance_target
 from .training.inventory import ready_questions
 
 POOLS = ("fresh_training", "protected_benchmark")
@@ -31,19 +32,18 @@ def readiness(
     return counts
 
 
-def _install_images(images: Path, assets: dict, rollback: ExitStack) -> None:
+def install_images(images: Path, assets: dict, rollback: ExitStack) -> None:
     if images.is_symlink() or not images.is_dir():
         raise ValueError("Restore the learner's private images directory.")
     with TemporaryDirectory(dir=images) as directory:
-        for name, encoded in assets.items():
+        for name, data in assets.items():
             temporary = Path(directory) / name
-            data = base64.b64decode(encoded)
             target = images / name
             if target.is_symlink():
-                raise ValueError("Linked bank image.")
+                raise ValueError("Linked image.")
             if target.exists():
                 if target.read_bytes() != data:
-                    raise ValueError("Existing bank image differs from its content digest.")
+                    raise ValueError("Existing image differs from its content digest.")
                 continue
             temporary.write_bytes(data)
         for temporary in Path(directory).iterdir():
@@ -97,7 +97,8 @@ def _import_questions(conn, bank: dict) -> None:
 
 
 def provision(profile_id: str, source: Path, *, refresh: bool = False) -> dict[str, dict[str, int]]:
-    workspace = resolve_profile(profile_id)
+    workspace = maintenance_target(profile_id)
+    archive = workspace.archive()
     try:
         bank = read_bank(source)
     except (OSError, ValueError) as exc:
@@ -119,9 +120,14 @@ def provision(profile_id: str, source: Path, *, refresh: bool = False) -> dict[s
         counts = readiness(conn, images, pending=frozenset(bank["assets"]))
         if not refresh and not any(row["fresh_training"] for row in counts.values()):
             raise ValueError("Add fresh training questions to the bank and run init again.")
-        _install_images(images, bank["assets"], rollback)
+        install_images(
+            images,
+            {name: base64.b64decode(data) for name, data in bank["assets"].items()},
+            rollback,
+        )
         conn.commit()
         rollback.pop_all()
+        export_corpus(conn, archive, profile_id=profile_id)
         return counts
 
 

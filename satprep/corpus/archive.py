@@ -6,8 +6,10 @@ Written atomically after every ingest/fetch; restore rebuilds a fresh database
 from the file alone, without artifacts/ or network access.
 """
 
+import hashlib
 import json
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 from .. import config
 from ..clock import utc_now
@@ -99,7 +101,7 @@ def _restore_visuals(raw) -> list[dict]:
     return out
 
 
-def export_corpus(conn, out_path: Path | None = None) -> Path:
+def export_corpus(conn, out_path: Path | None = None, *, profile_id: str | None = None) -> Path:
     """Atomically rewrite the JSONL archive from the live corpus.
 
     Guard: an empty corpus must never overwrite an existing non-empty
@@ -122,14 +124,40 @@ def export_corpus(conn, out_path: Path | None = None) -> Path:
         raise RuntimeError(
             f"Live corpus is empty; refusing to replace non-empty archive {out_path}."
         )
-    tmp = out_path.with_suffix(".jsonl.tmp")
-    with tmp.open("w", encoding="utf-8") as fh:
-        for row in conn.execute("SELECT * FROM questions WHERE active=1 ORDER BY id"):
-            fh.write(
-                json.dumps(_question_line(conn, Question.from_row(row)), ensure_ascii=False) + "\n"
-            )
-    tmp.replace(out_path)
+    with NamedTemporaryFile(dir=out_path.parent, delete=False) as fh:
+        tmp = Path(fh.name)
+    try:
+        _write_archive(conn, tmp, profile_id)
+        tmp.replace(out_path)
+    finally:
+        tmp.unlink(missing_ok=True)
     return out_path
+
+
+def _write_archive(conn, tmp: Path, profile_id: str | None) -> None:
+    digest = hashlib.sha256((profile_id or "").encode())
+    with tmp.open("wb") as fh:
+        for row in conn.execute("SELECT * FROM questions WHERE active=1 ORDER BY id"):
+            record = _question_line(conn, Question.from_row(row))
+            line = (json.dumps(record, ensure_ascii=False) + "\n").encode()
+            fh.write(line)
+            digest.update(line)
+        if profile_id:
+            trailer = {"profile_id": profile_id, "sha256": digest.hexdigest()}
+            fh.write((json.dumps(trailer) + "\n").encode())
+
+
+def _archive_body(path: Path, profile_id: str | None) -> str:
+    data = path.read_bytes()
+    if profile_id is None:
+        return data.decode()
+    body, _, trailer = data.removesuffix(b"\n").rpartition(b"\n")
+    if not body or json.loads(trailer) != {
+        "profile_id": profile_id,
+        "sha256": hashlib.sha256(profile_id.encode() + body + b"\n").hexdigest(),
+    }:
+        raise ValueError("Empty, damaged or mismatched learner archive.")
+    return body.decode()
 
 
 def resolve_archive_path(archive_path: str | Path | None) -> Path:
@@ -146,7 +174,9 @@ def resolve_archive_path(archive_path: str | Path | None) -> Path:
     raise FileNotFoundError(f"No archive at {path}")
 
 
-def restore_corpus(conn, archive_path: Path | None = None) -> dict:
+def restore_corpus(
+    conn, archive_path: Path | None = None, *, profile_id: str | None = None
+) -> dict:
     """Rebuild question content + tags from a JSONL archive. Idempotent.
 
     Training state (attempts, sessions, weakness cache) is intentionally NOT
@@ -156,7 +186,10 @@ def restore_corpus(conn, archive_path: Path | None = None) -> dict:
     """
     archive_path = resolve_archive_path(archive_path)
     stats = {"lines": 0, "restored": 0, "duplicates": 0, "invalid": 0}
-    _restore_lines(conn, archive_path, stats)
+    body = _archive_body(archive_path, profile_id)
+    _restore_lines(conn, archive_path, stats, body)
+    if profile_id and stats["invalid"]:
+        raise ValueError("Invalid learner archive records.")
     return stats
 
 
@@ -231,8 +264,8 @@ def _restore_record(conn, rec: dict, stats: dict) -> None:
     stats["restored"] += 1
 
 
-def _restore_lines(conn, archive_path: Path, stats: dict) -> None:
-    for line_no, line in enumerate(archive_path.read_text(encoding="utf-8").splitlines(), 1):
+def _restore_lines(conn, archive_path: Path, stats: dict, body: str) -> None:
+    for line_no, line in enumerate(body.split("\n"), 1):
         line = line.strip()
         if not line:
             continue

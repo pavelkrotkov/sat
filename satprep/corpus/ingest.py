@@ -25,8 +25,8 @@ from .qbank_fetch import insert_qbank_row
 from .tagger import diagnose_attempt
 
 
-def _parse_bluebook_record(rec: dict, stats: dict) -> tuple[dict, str]:
-    merged, warnings, snap_path, status = interpret(rec)
+def _parse_bluebook_record(rec: dict, stats: dict, snapshots) -> tuple[dict, str]:
+    merged, warnings, snap_path, status = interpret(rec, snapshots)
     if status != "parsed":
         stats["parse_fallbacks"] += 1
     stats["field_warnings"].extend(f"{rec.get('uid')}: {warning}" for warning in warnings)
@@ -129,8 +129,11 @@ def _record_bluebook_attempt(
         diagnose_attempt(conn, qid, merged["choices"], merged["correct_letter"], student_letter)
 
 
-def _upsert_bluebook_occurrence(conn, rec: dict, fp: str, qid: int, stats: dict) -> None:
-    conn.execute("UPDATE questions SET pool='historical', is_new_bank=0 WHERE id=?", (qid,))
+def upsert_bluebook_occurrence(conn, rec: dict, fp: str, qid: int, stats: dict) -> None:
+    conn.execute(
+        "UPDATE questions SET pool='historical', is_new_bank=0 WHERE id=? AND (pool!='historical' OR is_new_bank!=0)",
+        (qid,),
+    )
     conn.execute(
         """INSERT INTO bluebook_occurrences
              (bluebook_uid, test_name, module, question_number, subject,
@@ -160,22 +163,27 @@ def _upsert_bluebook_occurrence(conn, rec: dict, fp: str, qid: int, stats: dict)
     stats["occurrences_upserted"] += 1
 
 
-def _ingest_bluebook_record(conn, rec: dict, stats: dict) -> None:
+def _ingest_bluebook_record(conn, rec: dict, stats: dict, snapshots) -> None:
     if rec.get("subject_bucket") != config.SUBJECT:
         return
     stats["rw_records"] += 1
-    merged, snap_path = _parse_bluebook_record(rec, stats)
+    merged, snap_path = _parse_bluebook_record(rec, stats, snapshots)
     correct_letter = merged["correct_letter"]
     if not correct_letter:
         return
     choice_texts = [choice["text"] for choice in merged["choices"]]
     fp = fpmod.fingerprint(merged["passage"], merged["stem"], choice_texts)
     qid = _bluebook_question_id(conn, rec, merged, fp, snap_path, stats)
+    if merged["images"]:
+        conn.execute(
+            "UPDATE questions SET images_json=? WHERE id=? AND images_json='[]' AND visuals_json='[]'",
+            (json.dumps(merged["images"]), qid),
+        )
     _record_bluebook_attempt(conn, rec, merged, qid, merged["student_letter"], stats)
-    _upsert_bluebook_occurrence(conn, rec, fp, qid, stats)
+    upsert_bluebook_occurrence(conn, rec, fp, qid, stats)
 
 
-def ingest_bluebook(conn) -> dict:
+def ingest_bluebook(conn, *, records=None, snapshots: Path | None = None) -> dict:
     """Ingest the scraped 8-test history. Idempotent."""
     stats = {
         "records_seen": 0,
@@ -187,14 +195,15 @@ def ingest_bluebook(conn) -> dict:
         "field_warnings": [],
         "occurrences_upserted": 0,
     }
-    if not config.BLUEBOOK_JSON.exists():
-        return stats
-    records = json.loads(config.BLUEBOOK_JSON.read_text())
+    if records is None:
+        if not config.BLUEBOOK_JSON.exists():
+            return stats
+        records = json.loads(config.BLUEBOOK_JSON.read_text())
     if isinstance(records, dict):
         records = list(records.values())
     for rec in records:
         stats["records_seen"] += 1
-        _ingest_bluebook_record(conn, rec, stats)
+        _ingest_bluebook_record(conn, rec, stats, snapshots)
     return stats
 
 

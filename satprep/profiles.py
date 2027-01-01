@@ -3,7 +3,7 @@
 import json
 import re
 import sqlite3
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -30,6 +30,16 @@ class Workspace:
     @property
     def db_path(self) -> Path:
         return self.root / "satprep.db"
+
+    def archive(self, name: str | None = None) -> Path:
+        if name is None:
+            name = "learner-corpus.jsonl"
+        path = self.root / "exports" / name
+        if Path(name).name != name or path.suffix != ".jsonl" or path.is_symlink():
+            raise ProfileError("Expected a private .jsonl filename.")
+        if path.exists() and (not path.is_file() or path.stat().st_nlink != 1):
+            raise ProfileError("Expected a private archive file.")
+        return path
 
     @property
     def nickname(self) -> str:
@@ -148,3 +158,18 @@ def resolve_profile(profile_id: str) -> Workspace:
             raise ProfileError("Profile database must be nonempty and private to one learner.")
         return workspace
     raise ProfileError("Unknown profile ID. Use 'satprep profile list' to find the full ID.")
+
+
+def maintenance_target(profile_id: str) -> Workspace:
+    workspace = resolve_profile(profile_id)
+    for folder in [workspace.root.parent, *(workspace.root / name for name in PRIVATE_DIRS)]:
+        if folder.is_symlink() or not folder.is_dir():
+            raise ProfileError(f"Expected private workspace directory: {folder.name}")
+    uri = workspace.db_path.absolute().as_uri() + "?mode=ro"
+    # Avoid creating SQLite sidecars for dry runs, but honor live WAL changes.
+    if not workspace.db_path.with_suffix(".db-wal").exists():
+        uri += "&immutable=1"
+    with closing(sqlite3.connect(uri, uri=True)) as conn:
+        if conn.execute("SELECT profile_id FROM profile_owner").fetchall() != [(profile_id,)]:
+            raise ProfileError("Profile owner mismatch.")
+    return workspace

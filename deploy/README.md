@@ -38,17 +38,51 @@ defaults. Avahi provides the machine's normal `<hostname>.local` mDNS name.
 
 ## Keeping the corpus current
 
-After a local scrape, set the serving host and sync:
+Use one dedicated source directory per learner. Keep the scraper's
+`outputs/wrong_questions.json`, `artifacts/html/` and `artifacts/images/`
+together inside it. After verifying the account, put the learner's full ID
+(from the server's `satprep profile list`) alone in a file named `profile_id`
+at the source root. Keep that marker with the source across retries. A
+scrape cannot identify its owner independently of this operator check.
 
 ```sh
-SATPREP_HOST=server-hostname.local deploy/sync-to-server.sh
+export SATPREP_HOST=server-hostname.local
+deploy/sync-to-server.sh "$id" "$source"
+# Verify the remote nickname, full ID and destination before applying.
+deploy/sync-to-server.sh "$id" "$source" --apply
 ```
 
-The script sends only `outputs/wrong_questions.json` plus the HTML/images that
-ingest needs. It never sends `data/satprep.db`; ingest and analysis run on the
-serving box. `SATPREP_HOST` is required rather than guessed. `SATPREP_USER` and
-`SATPREP_REMOTE_DIR` are optional overrides (remote directory default:
-`dev/sat`).
+The server needs an installed `.venv`. Set `SATPREP_USER` or
+`SATPREP_REMOTE_DIR` to override the login or relative repo path (`dev/sat`).
+Each run checks the destination before transfer. Apply updates the selected
+learner's `imports/bluebook/` without deleting files, then runs ingest and
+analysis there. No database is transferred. Repeat the command after an
+interrupted transfer to finish copying before ingest.
+
+For local maintenance the same marked source layout belongs inside
+`data/profiles/<id>/imports/bluebook/`. On the server run:
+
+```sh
+uv run python -m satprep.maintenance check "$id"
+uv run python -m satprep.maintenance ingest "$id"
+uv run python -m satprep.maintenance repair "$id"
+uv run python -m satprep.maintenance analyze "$id"
+uv run python -m satprep.maintenance export "$id" snapshot.jsonl
+uv run python -m satprep.maintenance restore "$id" snapshot.jsonl
+```
+
+To initialize or refresh a clean bank without reading Bluebook inputs, use
+`uv run python -m satprep.provision init "$id" "$bank"` or replace `init`
+with `refresh`. Bank updates, ingest and repair automatically export the
+committed corpus to the learner's `exports/learner-corpus.jsonl`. Export and
+restore accept a filename within that directory and default to this file.
+Keep the private images alongside the workspace. Learner archives include
+a profile and checksum trailer. Unbound legacy archives are rejected.
+
+Corpus restore adds missing questions, tags and Bluebook placements.
+It leaves existing questions alone and cannot recover attempts, sessions,
+benchmark exposure or images. For learner progress use a verified
+`satprep.profile_backup` generation instead.
 
 ## Backups
 
