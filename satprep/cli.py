@@ -44,6 +44,7 @@ from .reviews import (
     transition,
     upsert_draft,
 )
+from .training.introduction import PER_DOMAIN, plan_introduction
 from .training.progress import session_progress
 from .training.remediation import build_remediation_plan, explain_selection
 from .training.sessions import (
@@ -730,12 +731,35 @@ def _profile_options(parser: argparse.ArgumentParser) -> None:
     rename.add_argument("profile_id")
     rename.add_argument("nickname")
     rename.set_defaults(func=cmd_profile)
+    intro = sub.add_parser("introduction", help="preview the untimed introduction without starting")
+    intro.add_argument("profile_id")
+    intro.add_argument("--seed")
+    intro.set_defaults(func=cmd_introduction)
     drill = sub.add_parser("drill")
     drill.add_argument("profile_id")
     _drill_options(drill)
     stats = sub.add_parser("stats")
     stats.add_argument("profile_id")
     stats.set_defaults(func=cmd_stats)
+
+
+def cmd_introduction(args) -> None:
+    workspace = profiles.resolve_profile(args.profile_id)
+    with db_context(workspace.db_path) as conn:
+        plan = plan_introduction(conn, workspace.root / "images", seed=args.seed)
+    if plan.question_ids:
+        print("Ready for an untimed introduction. Planned question IDs:", *plan.question_ids)
+        return
+    for domain, count in plan.shortages.items():
+        print(f"{domain}: {count} available, {PER_DOMAIN} required")
+    if plan.practice_count:
+        print(f"Ordinary practice is available: satprep profile drill {args.profile_id}")
+    print(
+        "Parents can add questions in the listed domains and rebuild the clean bank "
+        "(docs/provision.md). For an existing bank, run "
+        f"uv run --extra bank python -m satprep.provision refresh {args.profile_id} data/clean-bank.json. "
+        "For a new bank, replace refresh with init."
+    )
 
 
 def cmd_profile(args) -> None:
