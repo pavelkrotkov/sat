@@ -68,7 +68,8 @@ def submit_answer(
         return {"correct": bool(prior["correct"]), "key": "", "error_tags": [], "duplicate": True}
     if sess["status"] != "open":
         raise ValueError(f"Session {session_id} is not open")
-    result = _record_attempt(conn, session_id, question_id, chosen_letter, confidence, time_ms)
+    elapsed = None if sess["mode"] == "foundation" else time_ms
+    result = _record_attempt(conn, session_id, question_id, chosen_letter, confidence, elapsed)
     finish_covered_sessions(conn, (session_id,))
     return result
 

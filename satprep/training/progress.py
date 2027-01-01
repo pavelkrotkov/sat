@@ -17,11 +17,15 @@ class SessionProgress:
         return self.mode not in ("fresh_benchmark", "introduction")
 
 
-def open_introduction(conn):
-    row = conn.execute(
-        "SELECT id FROM sessions WHERE mode='introduction' AND status='open'"
-    ).fetchone()
+def open_session(conn, mode):
+    row = conn.execute("SELECT id FROM sessions WHERE mode=? AND status='open'", (mode,)).fetchone()
     return row[0] if row else None
+
+
+def reserved_intro_ids(conn):
+    sid = open_session(conn, "introduction")
+    intro = session_progress(conn, sid) if sid else None
+    return set(intro.ids) if intro else set()
 
 
 def session_progress(conn, session_id: str) -> SessionProgress | None:
