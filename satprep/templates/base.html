@@ -10,6 +10,23 @@
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
+{% macro identity(profile) %}{{ profile.nickname }} · {{ profile.profile_id[-8:] }}{% endmacro %}
+{% if household or learner %}
+<nav aria-label="Household">
+  <a href="{{ prefix }}/" class="brand">satprep</a>
+  {% if learner %}
+  <a href="{{ prefix }}/start">Drill</a>
+  <a href="{{ prefix }}/progress">Progress</a>
+  <a href="{{ prefix }}/history">History</a>
+  {% endif %}
+</nav>
+{% if scope %}
+<form method="post" action="/logout/{{ scope }}" class="inline">
+  <strong>Signed in as {{ identity(learner) if learner else "Parent" }}</strong>
+  <button type="submit" class="btn ghost">Sign out &amp; switch</button>
+</form>
+{% endif %}
+{% else %}
 <nav>
   <a href="/" class="brand">satprep</a>
   {# Her surface only. The operator pages (weaknesses, history, benchmark,
@@ -19,15 +36,18 @@
   <a href="/progress" {% if nav == 'progress' %}aria-current="page"{% endif %}>Progress</a>
   <a href="/reports" {% if nav == 'reports' %}aria-current="page"{% endif %}>Reports</a>
 </nav>
+{% endif %}
 <main>
 {% block content %}{% endblock %}
 </main>
 {# The operator still has to reach the admin hub without typing a URL from
    memory, but it does not belong beside her two tabs. A footer link keeps it
    discoverable and out of the way. #}
+{% if not (household or learner) %}
 <footer>
   <a href="/admin">Admin</a>
 </footer>
+{% endif %}
 <script src="/static/app.js" defer></script>
 </body>
 </html>

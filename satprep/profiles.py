@@ -3,6 +3,7 @@
 import json
 import re
 import sqlite3
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -33,6 +34,16 @@ class Workspace:
     @property
     def nickname(self) -> str:
         return (self.root / "nickname").read_text(encoding="utf-8")
+
+    @contextmanager
+    def stage_rename(self, nickname: str):
+        previous = self.nickname
+        self.rename(nickname)
+        try:
+            yield self
+        except BaseException:
+            self.rename(previous)
+            raise
 
     def rename(self, nickname: str) -> None:
         name = _nickname(nickname)
@@ -86,7 +97,9 @@ def bind_owner(conn, profile_id: str) -> None:
                     BEGIN UPDATE profile_owner SET has_history=1 WHERE has_history=0; END""")
 
 
-def create_profile(nickname: str) -> Workspace:
+@contextmanager
+def stage_profile(nickname: str):
+    """Return a failed enrollment to staging for cleanup before releasing the access lock."""
     name = _nickname(nickname)
     registry = config.DATA_DIR / "profiles"
     registry.mkdir(parents=True, exist_ok=True)
@@ -98,7 +111,18 @@ def create_profile(nickname: str) -> Workspace:
         with db_context(staging.db_path) as conn:
             bind_owner(conn, profile_id)
         staging.rename(name)
-        return Workspace(staging.root.rename(registry / profile_id))
+        learner = Workspace(registry / profile_id)
+        staging.root.rename(learner.root)
+        try:
+            yield learner
+        except BaseException:
+            learner.root.rename(staging.root)
+            raise
+
+
+def create_profile(nickname: str) -> Workspace:
+    with stage_profile(nickname) as learner:
+        return learner
 
 
 def list_profiles() -> list[Workspace]:

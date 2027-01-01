@@ -11,8 +11,8 @@
     <p class="lede">A targeted drill is 12 questions, about 15 minutes.</p>
   {% endif %}
   <div class="btn-row">
-    <a class="btn" href="/start{% if d.next_action.focus_tag %}?focus={{ d.next_action.focus_tag }}{% endif %}">Start drill</a>
-    <a class="btn ghost" href="/progress">See progress</a>
+    <a class="btn" href="{{ prefix }}/start{% if d.next_action.focus_tag %}?focus={{ d.next_action.focus_tag }}{% endif %}">Start drill</a>
+    <a class="btn ghost" href="{{ prefix }}/progress">See progress</a>
   </div>
   {% if d.next_action.last_session_at %}
     <p class="muted">Last session {{ d.next_action.last_session_at[:10] }}</p>
@@ -25,7 +25,7 @@
   <div class="bars">
     {% for s in d.recent_sessions %}
     <div class="bar-row">
-      <div class="bar-head"><a class="name bar-link" href="/results/{{ s.id }}" aria-label="Open results for {{ s.mode }} session of {{ s.created_at[:10] }} at {{ s.finished_at[11:16] }} — {{ s.correct }} of {{ s.n }}">{{ s.created_at[:10] }}</a><span class="value">{{ s.correct }}/{{ s.n }} · {{ s.accuracy }}%</span></div>
+      <div class="bar-head"><a class="name bar-link" href="{{ prefix }}/results/{{ s.id }}" aria-label="Open results for {{ s.mode }} session of {{ s.created_at[:10] }} at {{ s.finished_at[11:16] }} — {{ s.correct }} of {{ s.n }}">{{ s.created_at[:10] }}</a><span class="value">{{ s.correct }}/{{ s.n }} · {{ s.accuracy }}%</span></div>
       <div class="bar-track"><div class="bar-fill" style="width: {{ s.accuracy }}%"></div></div>
     </div>
     {% endfor %}
@@ -40,7 +40,7 @@
     {% for t in d.practice_tags[:5] %}
     <div class="bar-row">
       <div class="bar-head">
-        <span class="name"><a href="/start?focus={{ t.name }}">{{ t.name }}</a></span>
+        <span class="name"><a href="{{ prefix }}/start?focus={{ t.name }}">{{ t.name }}</a></span>
         <span class="value">{{ t.wrong }}/{{ t.seen }} wrong</span>
       </div>
       <div class="bar-track"><div class="bar-fill risk" style="width: {{ [t.risk_score, 100]|min }}%"></div></div>

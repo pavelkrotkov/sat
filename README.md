@@ -53,6 +53,24 @@ configured. Set `SAT_REPORT_LLM=1` in the server or report CLI environment to
 enable LLM explanations in reports using the existing explanation credentials
 and model settings.
 
+## Household rehearsal
+
+Family access is off by default. For a synthetic rehearsal, run
+`SATPREP_FAMILY=1 uv run satprep serve` and open `http://127.0.0.1:8765/`
+on the host to set the first parent PIN. Sign in as Parent to add a learner,
+rename one or set a new PIN. A workspace created from the CLI needs a PIN
+before it appears in the picker. New workspaces start empty.
+
+Use separate browser profiles or devices for simultaneous learners. Open
+History to resume a drill. Use **Sign out & switch** before sharing a browser.
+Logins expire after four hours. Five failed attempts block that profile for
+five minutes. A parent PIN reset for a learner revokes all that learner’s logins.
+Keep `data/family.db` and `data/access/` private and outside learner backups.
+
+Only use a trusted network. Plain HTTP does not encrypt PINs or cookies.
+Family mode excludes reports, figure files, benchmarks and legacy admin tools.
+Keep the opt-in flag off for normal use until rollout checks pass.
+
 ## Supplying your own permitted data
 
 The application supports local inputs without requiring them to be checked into

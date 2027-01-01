@@ -6,13 +6,14 @@ traces).
 """
 
 import json
+import os
 
-from fastapi import Depends, FastAPI, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import config
+from . import config, family
 from . import reports as reports_mod
 from .analytics import corpus_summary, full_dashboard, recent_session_scores, session_comparison
 from .config import REASONING_TAGS
@@ -40,21 +41,22 @@ SELF_REPORT_REASONS = (
     "thought answer was definitely correct",
 )
 
-app = FastAPI(title="satprep", docs_url=None, redoc_url=None)
-# PR-43 review: guard the static mount so the module imports cleanly
-# in CI environments where artifacts/ has not been created yet. The
-# route is silently absent in that case; the server still serves
-# every other endpoint. Starlette's StaticFiles refuses to mount a
-# non-existent directory, so we create the directory on the fly if
-# it is missing - the figures route is read-only and an empty
-# directory is harmless.
-_figures_dir = config.REPO_ROOT / "artifacts" / "images"
-_figures_dir.mkdir(parents=True, exist_ok=True)
-app.mount(
-    "/static", StaticFiles(directory=str(config.REPO_ROOT / "satprep" / "static")), name="static"
+practice = APIRouter()
+legacy = APIRouter()
+
+
+def _context(request):
+    state = getattr(request, "state", None)
+    return {
+        "prefix": getattr(state, "prefix", ""),
+        "scope": getattr(state, "scope", ""),
+        "learner": getattr(state, "workspace", None),
+    }
+
+
+templates = Jinja2Templates(
+    directory=str(config.REPO_ROOT / "satprep" / "templates"), context_processors=[_context]
 )
-app.mount("/figures", StaticFiles(directory=str(_figures_dir)), name="figures")
-templates = Jinja2Templates(directory=str(config.REPO_ROOT / "satprep" / "templates"))
 templates.env.filters["basename"] = lambda p: str(p).rsplit("/", 1)[-1]
 
 
@@ -71,6 +73,11 @@ def get_conn():
         yield conn
 
 
+def _learner_conn(request: Request):
+    with db_context(request.state.workspace.db_path) as conn:
+        yield conn
+
+
 def _commit(conn) -> None:
     """Make a handler's writes durable before its response leaves."""
     conn.commit()
@@ -79,7 +86,7 @@ def _commit(conn) -> None:
 Conn = Depends(get_conn)
 
 
-@app.get("/", response_class=HTMLResponse)
+@practice.get("/", response_class=HTMLResponse)
 def dashboard(request: Request, conn=Conn):
     d = full_dashboard(conn)
     return templates.TemplateResponse(
@@ -91,7 +98,7 @@ def dashboard(request: Request, conn=Conn):
     )
 
 
-@app.get("/start", response_class=HTMLResponse)
+@practice.get("/start", response_class=HTMLResponse)
 def start_drill(request: Request, conn=Conn):
     focus = request.query_params.get("focus") or ""
     weak_tags = list(cached_profile(conn, "tag"))[:12]
@@ -110,7 +117,15 @@ def start_drill(request: Request, conn=Conn):
     )
 
 
-@app.post("/begin")
+def _require_visible(images, visuals):
+    if images or any(v["kind"] == "image" for v in visuals):
+        raise HTTPException(
+            409,
+            "This drill needs figures that are unavailable in household mode. No answer was recorded.",
+        )
+
+
+@practice.post("/begin")
 def begin(
     request: Request,
     mode: str = Form(...),
@@ -118,7 +133,15 @@ def begin(
     focus_tag: str = Form(""),
     conn=Conn,
 ):
+    household = request and hasattr(request.state, "workspace")
+    if household and mode not in ("targeted_drill", "error_clinic", "transfer_drill", "hard_mixed"):
+        raise HTTPException(400, "Choose a practice mode.")
     sess = create_session(conn, mode=mode, count=count or None, focus_tag=focus_tag or None)
+    if household:
+        if not sess["questions"]:
+            raise HTTPException(409, "No questions available for this drill.")
+        for item in sess["questions"]:
+            _require_visible(item["images"], item["visuals"])
     sid = sess["plan"]["session_id"]
     _commit(conn)
     return RedirectResponse(f"/question/{sid}/0", status_code=303)
@@ -130,7 +153,7 @@ def _next_url(sid, progress):
     return f"/question/{sid}/{progress.next_index}"
 
 
-@app.get("/question/{sid}/{idx}", response_class=HTMLResponse)
+@practice.get("/question/{sid}/{idx}", response_class=HTMLResponse)
 def question(request: Request, sid: str, idx: int, conn=Conn):
     state = session_progress(conn, sid)
     if not state:
@@ -140,6 +163,8 @@ def question(request: Request, sid: str, idx: int, conn=Conn):
     q = load_question(conn, state.ids[idx])
     if q is None:
         return RedirectResponse("/start", status_code=303)
+    if request and hasattr(request.state, "workspace"):
+        _require_visible(q.images, q.visuals)
     return templates.TemplateResponse(
         request,
         "question.html",
@@ -169,7 +194,7 @@ def question(request: Request, sid: str, idx: int, conn=Conn):
     )
 
 
-@app.post("/answer/{sid}/{idx}")
+@practice.post("/answer/{sid}/{idx}")
 def answer(
     request: Request,
     sid: str,
@@ -180,6 +205,11 @@ def answer(
     elapsed_ms: int = Form(0),
     conn=Conn,
 ):
+    if request and hasattr(request.state, "workspace"):
+        q = load_question(conn, question_id)
+        if q is None:
+            raise HTTPException(404)
+        _require_visible(q.images, q.visuals)
     submit_answer(conn, sid, question_id, letter, confidence, elapsed_ms)
     _commit(conn)
     state = session_progress(conn, sid)
@@ -188,7 +218,7 @@ def answer(
     return RedirectResponse(f"/feedback/{sid}/{idx}", status_code=303)
 
 
-@app.get("/feedback/{sid}/{idx}", response_class=HTMLResponse)
+@practice.get("/feedback/{sid}/{idx}", response_class=HTMLResponse)
 def feedback(request: Request, sid: str, idx: int, conn=Conn):
     state = session_progress(conn, sid)
     if not state:
@@ -217,7 +247,7 @@ def feedback(request: Request, sid: str, idx: int, conn=Conn):
     )
 
 
-@app.post("/feedback/{sid}/{idx}")
+@practice.post("/feedback/{sid}/{idx}")
 def feedback_reason(sid: str, idx: int, reason: str = Form(...), conn=Conn):
     state = session_progress(conn, sid)
     if not state:
@@ -240,7 +270,7 @@ def feedback_reason(sid: str, idx: int, reason: str = Form(...), conn=Conn):
     return RedirectResponse(_next_url(sid, state), status_code=303)
 
 
-@app.get("/results/{sid}", response_class=HTMLResponse)
+@practice.get("/results/{sid}", response_class=HTMLResponse)
 def results(request: Request, sid: str, conn=Conn):
     state = session_progress(conn, sid)
     if not state:
@@ -260,7 +290,7 @@ def results(request: Request, sid: str, conn=Conn):
     )
 
 
-@app.get("/review/{sid}", response_class=HTMLResponse)
+@practice.get("/review/{sid}", response_class=HTMLResponse)
 def review(request: Request, sid: str, conn=Conn):
     state = session_progress(conn, sid)
     if not state:
@@ -278,7 +308,7 @@ def review(request: Request, sid: str, conn=Conn):
     )
 
 
-@app.get("/progress", response_class=HTMLResponse)
+@practice.get("/progress", response_class=HTMLResponse)
 def progress(request: Request, conn=Conn):
     """The student-facing half of the old /weaknesses and /history pages.
 
@@ -298,7 +328,7 @@ def progress(request: Request, conn=Conn):
     )
 
 
-@app.get("/weaknesses", response_class=HTMLResponse)
+@legacy.get("/weaknesses", response_class=HTMLResponse)
 def weaknesses(request: Request, conn=Conn):
     skills = cached_profile(conn, "skill")
     tags = cached_profile(conn, "tag")
@@ -319,7 +349,7 @@ def weaknesses(request: Request, conn=Conn):
     )
 
 
-@app.get("/history", response_class=HTMLResponse)
+@practice.get("/history", response_class=HTMLResponse)
 def history(request: Request, conn=Conn):
     sessions = conn.execute(
         """SELECT s.id, s.mode, s.created_at, s.status,
@@ -344,7 +374,7 @@ def history(request: Request, conn=Conn):
     )
 
 
-@app.get("/benchmark", response_class=HTMLResponse)
+@legacy.get("/benchmark", response_class=HTMLResponse)
 def benchmark_start(request: Request, conn=Conn):
     remaining = conn.execute(
         "SELECT COUNT(*) FROM questions WHERE pool='protected_benchmark' AND seen_benchmark=0"
@@ -358,7 +388,7 @@ def benchmark_start(request: Request, conn=Conn):
     )
 
 
-@app.post("/benchmark/begin")
+@legacy.post("/benchmark/begin")
 def benchmark_begin(request: Request, count: int = Form(8), conn=Conn):
     sess = create_session(conn, mode="fresh_benchmark", count=min(count, 25))
     sid = sess["plan"]["session_id"]
@@ -368,7 +398,7 @@ def benchmark_begin(request: Request, count: int = Form(8), conn=Conn):
     return RedirectResponse(f"/question/{sid}/0", status_code=303)
 
 
-@app.get("/admin", response_class=HTMLResponse)
+@legacy.get("/admin", response_class=HTMLResponse)
 def admin(request: Request, conn=Conn):
     recent_sessions = conn.execute(
         "SELECT id, mode, created_at, seed, algo_version FROM sessions ORDER BY created_at DESC LIMIT 20"
@@ -383,7 +413,7 @@ def admin(request: Request, conn=Conn):
     )
 
 
-@app.get("/admin/why/{sid}", response_class=HTMLResponse)
+@legacy.get("/admin/why/{sid}", response_class=HTMLResponse)
 def admin_why(request: Request, sid: str, conn=Conn):
     plan_row = conn.execute(
         "SELECT plan_json, mode, seed FROM sessions WHERE id=?", (sid,)
@@ -410,7 +440,7 @@ def admin_why(request: Request, sid: str, conn=Conn):
     )
 
 
-@app.get("/admin/tags/{qid}", response_class=HTMLResponse)
+@legacy.get("/admin/tags/{qid}", response_class=HTMLResponse)
 def admin_tags(request: Request, qid: int, conn=Conn):
     q = load_question(conn, qid)
     tags = all_tags_with_origin(conn, qid)
@@ -430,7 +460,7 @@ def admin_tags(request: Request, qid: int, conn=Conn):
     )
 
 
-@app.post("/admin/tags/{qid}")
+@legacy.post("/admin/tags/{qid}")
 def admin_tags_save(
     request: Request,
     qid: int,
@@ -458,7 +488,7 @@ def admin_tags_save(
 # disposable rendering, so the route never shells out to a generator script.
 
 
-@app.get("/reports", response_class=HTMLResponse)
+@legacy.get("/reports", response_class=HTMLResponse)
 def reports_index(request: Request, conn=Conn):
     status = request.query_params.get("status", "") if request else ""
     messages = {
@@ -479,7 +509,7 @@ def reports_index(request: Request, conn=Conn):
     )
 
 
-@app.post("/reports/generate")
+@legacy.post("/reports/generate")
 def reports_generate(request: Request, conn=Conn):
     result = reports_mod.run_report_generation(conn)
     if result.status == reports_mod.COMPLETED and result.report_name:
@@ -494,7 +524,7 @@ def reports_generate(request: Request, conn=Conn):
     return RedirectResponse(f"/reports?status={status}", status_code=303)
 
 
-@app.get("/reports/{name}")
+@legacy.get("/reports/{name}")
 def reports_serve(request: Request, name: str, conn=Conn):
     # Serve only a report registered by a completed run. This is stricter than
     # trusting the newest filesystem mtime: orphaned HTML is never latest.
@@ -509,3 +539,25 @@ def reports_serve(request: Request, name: str, conn=Conn):
     if path.parent != base or not path.is_file():
         raise HTTPException(status_code=404)
     return FileResponse(path, media_type="text/html")
+
+
+def create_app(*, household: bool):
+    if household:
+        app = family.create_app(practice, templates)
+        app.dependency_overrides[get_conn] = _learner_conn
+    else:
+        app = FastAPI(title="satprep", docs_url=None, redoc_url=None)
+        app.include_router(practice)
+        app.include_router(legacy)
+        figures = config.REPO_ROOT / "artifacts" / "images"
+        figures.mkdir(parents=True, exist_ok=True)
+        app.mount("/figures", StaticFiles(directory=str(figures)), name="figures")
+    app.mount(
+        "/static",
+        StaticFiles(directory=str(config.REPO_ROOT / "satprep" / "static")),
+        name="static",
+    )
+    return app
+
+
+app = create_app(household=os.getenv("SATPREP_FAMILY") == "1")

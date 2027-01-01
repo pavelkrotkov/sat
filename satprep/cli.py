@@ -11,6 +11,7 @@ satprep serve [--host H] [--port P]   # web UI (loopback unless told otherwise)
 import argparse
 import ipaddress
 import json
+import os
 import pathlib
 import sqlite3
 import sys
@@ -695,7 +696,10 @@ def cmd_serve(args) -> None:
 
     host = normalize_host(args.host)
     if not is_loopback(host):
-        print(exposure_notice(host, args.port), file=sys.stderr)
+        notice = exposure_notice(host, args.port)
+        if os.getenv("SATPREP_FAMILY") == "1":
+            notice = f"Household mode on {host}:{args.port}. HTTP exposes PINs and cookies to network observers. Trusted networks only."
+        print(notice, file=sys.stderr)
     uvicorn.run(
         "satprep.server:app",
         host=host,
