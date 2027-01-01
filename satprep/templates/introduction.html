@@ -7,9 +7,16 @@
   <p>Try {{ preview.question_ids|length }} Reading and Writing questions at your own pace. No score or exam history needed.</p>
   <p>There’s no timer. Each answer is saved, so you can pause anytime. You’ll see feedback after the last question.</p>
   {% else %}
-  <p>There aren’t enough fresh questions for the introduction yet. Ask a parent to add more practice questions.</p>
+  <p>Ask a parent to add fresh questions in these areas and refresh your practice bank.</p>
+  <ul>
+    {% for domain, count in preview.shortages.items() %}
+    <li>{{ domain }} — {{ count }} available, {{ required }} required</li>
+    {% endfor %}
+  </ul>
+  {% if not preview.practice_available %}
+  <p>Practice is also empty. Skipping won’t start a drill.</p>
   {% endif %}
-  {% if preview.practice_available %}
+  {% endif %}
   <form class="stack" method="post" action="{{ prefix }}/introduction">
     <label>Grade (optional) <input name="grade"></label>
     <label>Goals (optional) <input name="goals"></label>
@@ -18,6 +25,5 @@
       <button class="btn ghost" name="action" value="skip">Skip to practice</button>
     </div>
   </form>
-  {% endif %}
 </section>
 {% endblock %}

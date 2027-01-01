@@ -22,7 +22,7 @@ from .corpus.questions import load as load_question
 from .corpus.tags import all_tags_with_origin, set_manual, suppress
 from .db import db_context
 from .training import onboarding
-from .training.introduction import plan_introduction
+from .training.introduction import PER_DOMAIN, plan_introduction
 from .training.progress import open_introduction, session_progress
 from .training.sessions import (
     answer_feedback,
@@ -89,7 +89,9 @@ def dashboard(request: Request, conn=Conn):
     workspace = _context(request)["learner"]
     if workspace and onboarding.can_start(conn, workspace):
         preview = plan_introduction(conn, workspace.root / "images")
-        return templates.TemplateResponse(request, "introduction.html", {"preview": preview})
+        return templates.TemplateResponse(
+            request, "introduction.html", {"preview": preview, "required": PER_DOMAIN}
+        )
     sid = open_introduction(conn) if workspace else None
     return templates.TemplateResponse(
         request, "dashboard.html", {"d": full_dashboard(conn), "intro_sid": sid}

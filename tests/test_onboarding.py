@@ -3,7 +3,7 @@ from conftest import add_attempt
 from test_family import Browser
 from test_introduction import item
 
-from satprep import config, profiles, reports, server
+from satprep import config, profiles, server
 from satprep.db import db_context
 from satprep.training.sampler import select_drill
 
@@ -27,10 +27,10 @@ def check_paused(browser, base, sid, index, learner):
         assert browser.visit(base + url, 303) == path
     assert sid not in browser.visit(base + "/history")
     assert sid not in browser.visit(base + "/progress")
+    generated = browser.visit(base + "/reports/generate", 303, action="review")
+    assert generated == base + "/reports?status=empty"
     with db_context(learner.db_path) as conn:
         assert not conn.execute("SELECT 1 FROM attempts").fetchone()
-        result = reports.run_report_generation(conn, reports_dir=learner.root / "reports")
-        assert result.status == reports.NO_OP
         assert not select_drill(conn, "targeted_drill")["items"]
     browser.app = server.create_app(household=True)
     home = BeautifulSoup(browser.visit(base + "/"), "html.parser")
@@ -112,3 +112,18 @@ def test_imported_only_and_other_profile_cannot_start_or_open_plan(app, parent):
     assert other.visit(two + "/introduction", 303, action="start") == two + "/start"
     other.visit(results, 403)
     assert other.visit(results.replace(base, two), 303) == two + "/start"
+
+
+def test_empty_bank_explains_shortages_and_can_skip(app, parent):
+    (learner,) = profiles.list_profiles()
+    browser = Browser(app)
+    base = browser.login(learner.profile_id, "765432")
+    home = BeautifulSoup(browser.visit(base + "/"), "html.parser").text
+    for domain in config.OFFICIAL_DOMAINS:
+        assert f"{domain} — 0 available, 6 required" in home
+    assert "Skip to practice" in home
+    browser.visit(base + "/introduction", 409, action="start")
+    browser.visit(base + "/introduction", 303, action="skip")
+    assert "Start drill" in browser.visit(base + "/")
+    with db_context(learner.db_path) as conn:
+        assert not conn.execute("SELECT 1 FROM sessions").fetchone()
