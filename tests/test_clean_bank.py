@@ -1,0 +1,140 @@
+import base64
+import json
+
+import pytest
+
+from satprep.corpus.clean_bank import build_bank, read_bank
+from satprep.corpus.fingerprint import fingerprint
+from satprep.corpus.qbank_fetch import insert_qbank_row
+
+SENTINEL = "PRIVATE_SYNTHETIC"
+ROW = {
+    "ext_id": "toy-1",
+    "domain": "Information and Ideas",
+    "skill": "Inferences",
+    "passage": "The toy robot may beep.",
+    "stem": "What can we infer?",
+    "choices": ["It always beeps.", "It might beep."],
+    "correct": "B",
+    "rationale": "A beep is possible.",
+    "difficulty": "medium",
+}
+
+
+def test_offline_bank_is_reproducible_and_usable(tmp_path, db):
+    image = tmp_path / f"{SENTINEL}.svg"
+    data = b'<svg xmlns="http://www.w3.org/2000/svg"><circle r="4"/></svg>'
+    image.write_bytes(data)
+    (tmp_path / "unused.png").write_text(SENTINEL)
+    table = f'<table onclick="{SENTINEL}"><tr><th id="x">Sound</th><td headers="x">Beep</td></tr></table>'
+    visuals = [{"kind": "table", "html": table}, {"kind": "image", "file": image.name}]
+    first = dict(ROW, visuals=visuals, images=[image.name])
+    second = dict(ROW, ext_id="toy-2", stem="How loud?", difficulty=SENTINEL)
+    source = tmp_path / f"{SENTINEL}.json"
+    destination = tmp_path / "bank.json"
+    source.write_text(json.dumps([first, second]))
+    build_bank(source, destination)
+    original = destination.read_bytes()
+    source.write_text(json.dumps([second, first]))
+    build_bank(source, destination)
+    assert destination.read_bytes() == original
+    assert SENTINEL.encode() not in original
+    image.unlink()
+    bank = read_bank(destination)
+    assert len(bank["questions"]) == 2
+    assert len(bank["assets"]) == 1
+    key, encoded = next(iter(bank["assets"].items()))
+    assert base64.b64decode(encoded) == data
+    rows = {q["ext_id"]: q for q in bank["questions"]}
+    row = rows["toy-1"]
+    assert row["images"] == [key]
+    assert row["visuals"] == [
+        {
+            "kind": "table",
+            "html": '<table><tr><th id="bank-0-th-1">Sound</th><td headers="bank-0-th-1">Beep</td></tr></table>',
+        },
+        {"kind": "image", "file": key},
+    ]
+    assert row["fingerprint"] == fingerprint(ROW["passage"], ROW["stem"], ROW["choices"])
+    assert row["tags"]
+    assert row["difficulty"] == "medium"
+    assert rows["toy-2"]["difficulty"] == ""
+    conn, _ = db
+    assert insert_qbank_row(conn, row, "clean") == "added"
+    saved = conn.execute("SELECT * FROM questions").fetchone()
+    assert saved["fingerprint"] == row["fingerprint"]
+    assert saved["correct_letter"] == "B"
+    assert saved["rationale"] == ROW["rationale"]
+    assert json.loads(saved["choices_json"])[1]["is_correct"] is True
+    bank["assets"][key] = base64.b64encode(b"<svg/>").decode()
+    destination.write_text(json.dumps(bank))
+    with pytest.raises(ValueError):
+        read_bank(destination)
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "provenance",
+        "_provenance",
+        "source",
+        "occurrences",
+        "student_answer",
+        "review_notes",
+        "seen_benchmark",
+        "pool",
+        "tags",
+        "diagnosis",
+        "import_batch",
+    ],
+)
+def test_reject_personal_metadata_without_publishing(tmp_path, field):
+    source = tmp_path / "input.json"
+    source.write_text(json.dumps([{**ROW, field: SENTINEL}]))
+    destination = tmp_path / "bank.json"
+    with pytest.raises(ValueError, match="Unexpected bank fields"):
+        build_bank(source, destination)
+    assert not destination.exists()
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        {"choices": [{"letter": "A", "text": "X", "notes": SENTINEL}, "Y"]},
+        {"choices": [{"letter": "A", "text": "X", "is_correct": True}, "Y"]},
+        {"correct": "C"},
+        {"skill": "Transitions"},
+        {"stem": ""},
+        {"images": ["missing.svg"]},
+        {"visuals": [{"kind": "image", "file": "missing.svg"}]},
+        {"visuals": [{"kind": "image", "file": "../outside.svg"}]},
+        {"visuals": [{"kind": "table", "html": "no cells"}]},
+        {"ext_id": ROW["ext_id"]},
+        {"stem": ROW["stem"].upper()},
+    ],
+)
+def test_invalid_second_record_preserves_existing_bank(tmp_path, bad):
+    source = tmp_path / "input.json"
+    destination = tmp_path / "bank.json"
+    source.write_text(json.dumps([ROW]))
+    build_bank(source, destination)
+    prior = destination.read_bytes()
+    source.write_text(json.dumps([ROW, {**ROW, "ext_id": "toy-2", "stem": "Other?", **bad}]))
+    with pytest.raises(ValueError):
+        build_bank(source, destination)
+    assert destination.read_bytes() == prior
+
+
+def test_protect_input_files_and_reject_disguised_documents(tmp_path):
+    source = tmp_path / "input.json"
+    image = tmp_path / "figure.svg"
+    source.write_text(json.dumps([dict(ROW, visuals=[{"kind": "image", "file": image.name}])]))
+    image.write_text("<svg/>")
+    for destination in (source, image):
+        before = destination.read_bytes()
+        with pytest.raises(ValueError):
+            build_bank(source, destination)
+        assert destination.read_bytes() == before
+    image.write_text(SENTINEL)
+    with pytest.raises(ValueError, match="image format"):
+        build_bank(source, tmp_path / "out.json")
