@@ -5,12 +5,14 @@ import re
 import secrets
 import sqlite3
 from contextlib import closing, contextmanager
+from pathlib import Path
 from time import time
 
 from fastapi import APIRouter, Depends, FastAPI, Form, HTTPException, Request
-from fastapi.responses import PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, PlainTextResponse, RedirectResponse
 
 from . import activity, config, profiles
+from .db import db_context
 
 LIFETIME = 4 * 3600
 COOKIE = "satprep_login"
@@ -190,6 +192,45 @@ def _student(request: Request, scope: str):
     owner = _authorize(request, scope, parent=False)
     request.state.workspace = profiles.resolve_profile(owner)
     request.state.prefix = f"/practice/{scope}"
+
+
+def learner_conn(request: Request):
+    with db_context(request.state.workspace.db_path) as conn:
+        if profiles.database_owner(conn) != request.state.workspace.profile_id:
+            raise HTTPException(403, "Profile unavailable.")
+        yield conn
+
+
+def figure_path(workspace, name):
+    directory = workspace.root / "images"
+    path = directory / name
+    if (
+        Path(name).name != name
+        or "\\" in name
+        or path.suffix.lower() not in {".svg", ".png", ".jpg", ".jpeg", ".gif", ".webp"}
+        or directory.is_symlink()
+        or path.is_symlink()
+        or not path.is_file()
+        or path.stat().st_nlink != 1
+    ):
+        return None
+    return path
+
+
+@router.get(
+    "/practice/{scope}/figures/{name}", dependencies=[Depends(_student), Depends(learner_conn)]
+)
+def private_figure(request: Request, name: str):
+    path = figure_path(request.state.workspace, name)
+    if path is None:
+        raise HTTPException(404)
+    return FileResponse(
+        path,
+        headers={
+            "Content-Security-Policy": "sandbox; default-src 'none'; style-src 'unsafe-inline'",
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 @router.get("/parent/{scope}")

@@ -68,7 +68,9 @@ five minutes. A parent PIN reset for a learner revokes all that learner’s logi
 Keep `data/family.db` and `data/access/` private and outside learner backups.
 
 Only use a trusted network. Plain HTTP does not encrypt PINs or cookies.
-Family mode excludes reports, figure files, benchmarks and legacy admin tools.
+Household reports and figures use the signed-in learner’s private folders.
+Coaching skips the shared knowledge index because it may contain personal reviews.
+Family mode excludes benchmarks and legacy admin tools.
 Keep the opt-in flag off for normal use until rollout checks pass.
 
 ## Supplying your own permitted data

@@ -39,6 +39,7 @@ from typing import Any
 from .corpus.tagger import _tokens as _corpus_tokens
 from .corpus.tagger import diagnose_error, reasoning_tags
 from .corpus.tags import effective_tags
+from .profiles import database_owner
 
 log = logging.getLogger(__name__)
 
@@ -635,6 +636,13 @@ def _parse_llm_json(text: str) -> dict | None:
 # ---------------------------------------------------------------------------
 
 
+def _explanation_index(conn) -> dict:
+    # The legacy index may contain personal review pages, even for identical questions.
+    if conn is not None and database_owner(conn) is not None:
+        return {}
+    return _load_index(_repo_root())
+
+
 def explain_error(
     *,
     question_id: int,
@@ -668,7 +676,7 @@ def explain_error(
     # 2. Retrieval. Pass question_fingerprint so non-matching question-review
     # pages are excluded from the retrieved set; a review for a different
     # question would otherwise crowd out the more relevant tactic pages.
-    index = _load_index(_repo_root())
+    index = _explanation_index(conn)
     kb_pages = _retrieve_pages(
         index,
         task_tags=effective,

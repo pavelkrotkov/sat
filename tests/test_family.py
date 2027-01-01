@@ -2,9 +2,13 @@
 
 import asyncio
 import sqlite3
+import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from urllib.parse import urlencode
 
@@ -12,7 +16,7 @@ import pytest
 from bs4 import BeautifulSoup
 from conftest import add_question
 
-from satprep import clock, config, family, profiles, server
+from satprep import clock, config, explanations, family, profiles, reports, server
 from satprep.db import db_context
 from satprep.training.sessions import create_session
 
@@ -115,7 +119,9 @@ def test_access_lifetime_and_privilege(app, parent, monkeypatch):
     b.visit(base.replace("practice", "parent"), 403, nickname="Bad", pin="123456")
     b.visit(base + "/begin", 400, mode="fresh_benchmark")
     b.visit(base + "/begin", 409, mode="error_clinic")
-    for route in ("/reports", "/figures/secret", "/admin", "/admin/tags/1", "/benchmark"):
+    b.visit("/reports", 404)
+    b.visit(base + "/reports")
+    for route in ("/figures/secret", "/admin", "/admin/tags/1", "/benchmark"):
         b.visit(route, 404)
         b.visit(base + route, 404)
     b.visit("/reports/generate", 404, generate="yes")
@@ -374,6 +380,197 @@ def test_rejected_credential_commit_restores_filesystem(app, parent, monkeypatch
     assert learner.nickname == "One"
     student.visit(base + "/")
     admin.login(learner.profile_id, "765432")
+
+
+@pytest.fixture
+def students(app, parent):
+    admin, manage = parent
+    admin.visit(manage, 303, nickname="Two", pin="987654")
+    students = []
+    for learner in profiles.list_profiles():
+        browser = Browser(app)
+        base = browser.login(
+            learner.profile_id, "765432" if learner.nickname == "One" else "987654"
+        )
+        with db_context(learner.db_path) as db:
+            qid = add_question(
+                db,
+                pool="historical",
+                passage=f"Private {learner.nickname}",
+                choices=["always true", "sometimes true", "third", "fourth"],
+                correct="B",
+                images=["legacy/graph.svg"],
+                rationale=f"Evidence {learner.nickname}",
+            )
+            db.execute(
+                """INSERT INTO attempts(session_id, question_id, chosen_letter, correct,
+                confidence, time_ms, mode, attempted_at) VALUES ('first', ?, 'A', 0, 2, 42000,
+                'targeted_drill', '2026-03-01T00:00:00+00:00')""",
+                (qid,),
+            )
+        (learner.root / "images/graph.svg").write_text(f"<svg>{learner.nickname}</svg>")
+        students.append((learner, browser, base))
+    return students
+
+
+def _check_stale_links(students, links):
+    for (learner, browser, base), url in zip(students, links, strict=True):
+        browser.visit(base.replace("practice", "logout"), 303, logout=1)
+        assert learner.nickname not in browser.visit(url, 403)
+
+
+def test_figure_rejects_swapped_database(students):
+    (learner, browser, base), (other, _, _) = students
+    with (
+        closing(sqlite3.connect(other.db_path)) as source,
+        closing(sqlite3.connect(learner.db_path)) as target,
+    ):
+        source.backup(target)
+    assert learner.nickname not in browser.visit(base + "/figures/graph.svg", 403)
+
+
+def test_private_figures(students):
+    links = []
+    for (learner, browser, base), (other, foreign, _) in zip(
+        students, reversed(students), strict=True
+    ):
+        drill = browser.visit(base + "/begin", 303, mode="error_clinic", count=1)
+        question = BeautifulSoup(browser.visit(drill), "html.parser")
+        url = question.select_one("img")["src"]
+        assert browser.visit(url) == f"<svg>{learner.nickname}</svg>"
+        assert browser.headers["cache-control"] == "no-store"
+        assert learner.nickname not in foreign.visit(url, 403)
+        browser.visit("/figures/graph.svg", 404)
+        browser.visit(base + "/figures/../satprep.db", 404)
+        (learner.root / "images/linked.svg").symlink_to(other.root / "images/graph.svg")
+        browser.visit(base + "/figures/linked.svg", 404)
+        links.append(url)
+    _check_stale_links(students, links)
+
+
+def _generate(student):
+    _, browser, base = student
+    return browser.visit(base + "/reports/generate", 303, submit=1)
+
+
+def _check_renewal(learner):
+    with db_context(learner.db_path) as db:
+        assert reports.generation_in_progress(db)
+        assert reports.run_report_generation(db).status == reports.IN_PROGRESS
+        sql = "SELECT lease_expires_at FROM report_runs WHERE id=1 AND status='running'"
+        initial = db.execute(sql).fetchone()[0]
+        deadline = time.monotonic() + 8
+        while db.execute(sql).fetchone()[0] <= initial:
+            assert time.monotonic() < deadline, "lease did not advance"
+            time.sleep(0.05)
+
+
+def test_colliding_reports(students, monkeypatch):
+    monkeypatch.setenv("SAT_REPORT_LLM", "1")
+    monkeypatch.setenv("SAT_EXPLAIN_API_KEY", "synthetic")
+    monkeypatch.setattr(reports, "_default_report_name", lambda run: f"weekly-20260301-{run}.html")
+    monkeypatch.setattr(explanations, "_load_index", lambda _: pytest.fail("shared index"))
+    monkeypatch.setattr(
+        reports, "run_report_generation", partial(reports.run_report_generation, lease_seconds=6)
+    )
+    requester = ContextVar("requester")
+    prompts = {}
+    opened = []
+    connect = reports.connect
+    barrier = threading.Barrier(2, timeout=10)
+
+    def generate(student):
+        requester.set(student[0])
+        return _generate(student)
+
+    def heartbeat(path):
+        opened.append(Path(path))
+        return connect(path)
+
+    def model(endpoint, model, key, messages):
+        learner = requester.get()
+        prompts[learner] = str(messages)
+        barrier.wait()
+        _check_renewal(learner)
+        return "{}"
+
+    monkeypatch.setattr(reports, "connect", heartbeat)
+    monkeypatch.setattr(explanations, "_call_llm", model)
+    with ThreadPoolExecutor() as pool:
+        links = list(pool.map(generate, students))
+    assert set(opened) == {learner.db_path for learner, _, _ in students}
+    assert not config.DB_PATH.exists()
+    for i, (learner, browser, base) in enumerate(students):
+        other, foreign, _ = students[1 - i]
+        assert links[i] == base + "/reports/weekly-20260301-1.html"
+        assert links[i] in browser.visit(base + "/reports")
+        html = browser.visit(links[i])
+        assert "Private " + learner.nickname in html
+        assert "Private " + other.nickname not in html
+        assert "Evidence " + learner.nickname in prompts[learner]
+        assert "Evidence " + other.nickname not in prompts[learner]
+        assert "Private " + other.nickname not in prompts[learner]
+        assert learner.nickname not in foreign.visit(links[i], 403)
+        (learner.root / "reports/orphan.html").write_text("Unregistered")
+        browser.visit(base + "/reports/orphan.html", 404)
+        browser.visit(base + "/reports/../satprep.db", 404)
+        with db_context(learner.db_path) as db:
+            assert reports.get_report_watermark(db) == 1
+            assert reports.latest_report(db) == learner.root / "reports/weekly-20260301-1.html"
+    _check_stale_links(students, links)
+
+
+def test_report_rejects_foreign_directory(students):
+    (learner, _, _), (other, _, _) = students
+    with db_context(learner.db_path) as db:
+        with pytest.raises(ValueError, match="learner's reports directory"):
+            reports.generate_error_report(
+                db, after_attempt_id=0, through_attempt_id=0, reports_dir=other.root / "reports"
+            )
+        result = reports.run_report_generation(db, reports_dir=other.root / "reports")
+        assert result.status == reports.FAILED
+        assert "learner's reports directory" in result.error
+        assert reports.get_report_watermark(db) == 0
+    with db_context(other.db_path) as db:
+        assert reports.get_report_watermark(db) == 0
+    for owner in (learner, other):
+        assert not list((owner.root / "reports").iterdir())
+
+
+def test_private_report_retry(students, monkeypatch):
+    first, second = students
+    learner, browser, base = first
+    other, _, _ = second
+    monkeypatch.delenv("SAT_REPORT_LLM", raising=False)
+    monkeypatch.setenv("SAT_EXPLAIN_API_KEY", "synthetic")
+    monkeypatch.setattr(
+        explanations, "_call_llm", lambda *args: pytest.fail("unexpected model call")
+    )
+    with db_context(learner.db_path) as db:
+        reports.mark_report_dirty(db, 1)
+    write = reports._atomic_write
+
+    def fail_one(path, content):
+        if path.parent == learner.root / "reports":
+            raise OSError("write failure")
+        write(path, content)
+
+    with monkeypatch.context() as patch, ThreadPoolExecutor() as pool:
+        patch.setattr(reports, "_atomic_write", fail_one)
+        failed, success = pool.map(_generate, students)
+    assert failed == base + "/reports?status=failed"
+    assert success.endswith(".html")
+    with db_context(other.db_path) as db:
+        assert not reports.generation_in_progress(db)
+        assert reports.get_report_watermark(db) == 1
+        assert not db.execute("SELECT * FROM report_dirty_events").fetchall()
+    with db_context(learner.db_path) as db:
+        assert reports.get_report_watermark(db) == 0
+        assert db.execute("SELECT attempt_id FROM report_dirty_events").fetchone()[0] == 1
+    assert learner.nickname in browser.visit(_generate(first))
+    with db_context(learner.db_path) as db:
+        assert reports.get_report_watermark(db) == 1
+        assert not db.execute("SELECT * FROM report_dirty_events").fetchall()
 
 
 def _overview_entries(page):
