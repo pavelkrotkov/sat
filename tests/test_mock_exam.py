@@ -122,6 +122,7 @@ def test_mock_requires_own_scope_and_own_exam(exam, parent):
     peer.visit(url, 403)
     guessed = url.replace(base, peer_base)
     peer.visit(guessed, 404)
+    peer.visit(guessed + "/similar", 404, start="yes")
     peer.visit(guessed, 404, revision=0, target=0, letter="C")
     peer.visit(guessed.rsplit("/", 1)[0] + "/submit", 404, confirm=True, revision=0)
     assert "0 of 27 answered" in browser.visit(url)
@@ -224,3 +225,31 @@ def test_mock_review_exposes_even_skips_without_recording_practice_attempts(exam
         assert len(plan.questions) == 6
         assert {q.id for q in plan.questions} <= fresh
         assert not conn.execute("SELECT * FROM attempts").fetchall()
+
+
+@pytest.mark.parametrize("older_exam", [False, True])
+def test_similar_question_requires_submission_and_keeps_mock_score(exam, older_exam):
+    browser, base, learner = exam
+    with db_context(learner.db_path) as conn:
+        conn.execute("UPDATE questions SET official_skill='Transitions'")
+    url = browser.visit(base + "/mock/begin", 303, start="yes")
+    with db_context(learner.db_path) as conn:
+        if older_exam:
+            conn.execute("UPDATE mock_exams SET items=json_remove(items, '$[0].skill')")
+        else:
+            conn.execute("UPDATE questions SET official_skill='Boundaries'")
+        fresh = add_question(
+            conn, passage="New example", skill="Transitions", pool="fresh_training"
+        )
+    browser.visit(url, 303, revision=0, target=27, letter="B")
+    assert "/similar" not in browser.visit(url)
+    browser.visit(url + "/similar", 404, start="yes")
+    result = browser.visit(url.rsplit("/", 1)[0] + "/submit", 303, confirm=True, revision=1)
+    assert url + "/similar" in browser.visit(url)
+    drill = browser.visit(url + "/similar", 303, start="yes")
+    assert "New example" in browser.visit(drill)
+    browser.visit(
+        drill.replace("/question/", "/answer/"), 303, question_id=fresh, letter="A", confidence=3
+    )
+    assert "0 of 27 correct" in browser.visit(result)
+    assert "No fresh question" in browser.visit(url)

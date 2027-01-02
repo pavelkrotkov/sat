@@ -6,6 +6,7 @@ from unittest.mock import Mock
 import pytest
 from bs4 import BeautifulSoup
 from conftest import add_question
+from fastapi import HTTPException
 
 from satprep import cli, server
 from satprep.db import db_context
@@ -120,3 +121,42 @@ def test_resume_last_first_and_finish_once(db, monkeypatch, reason):
     refresh.assert_called_once()
     assert server.results(None, sid, conn).body == server.results(None, sid, conn).body
     refresh.assert_called_once()
+
+
+def test_follow_up_requires_reviewable_miss_and_fresh_same_skill_item(benchmark):
+    conn, _ = benchmark
+    conn.execute("UPDATE questions SET official_skill='Transitions'")
+    session = sessions.create_session(conn, "fresh_benchmark", count=2)
+    sid = session["plan"]["session_id"]
+    miss, right = [q["id"] for q in session["questions"]]
+    add_question(conn, pool="fresh_training", passage="Different skill", skill="Boundaries")
+    add_question(
+        conn, pool="fresh_training", passage="Broken", skill="Transitions", images=["missing.png"]
+    )
+    new = add_question(conn, pool="fresh_training", passage="New", skill="Transitions")
+    server.answer(None, sid, 0, miss, "A", 3, 100, conn)
+    for qid in (miss, right):
+        with pytest.raises(HTTPException) as blocked:
+            server.practice_miss(None, sid, qid, conn)
+        assert blocked.value.status_code == 404
+        conn.rollback()
+
+    server.answer(None, sid, 1, right, "B", 2, 100, conn)
+    page = server.review(None, sid, conn).body
+    assert f"/review/{sid}/{miss}/similar".encode() in page
+    assert f"/review/{sid}/{right}/similar".encode() not in page
+    with pytest.raises(HTTPException) as blocked:
+        server.practice_miss(None, sid, right, conn)
+    assert blocked.value.status_code == 404
+    conn.rollback()
+    drill = server.practice_miss(None, sid, miss, conn).headers["location"].split("/")[2]
+    assert progress.session_progress(conn, drill).ids == [new]
+    assert b"No fresh question" in server.review(None, sid, conn).body
+    with pytest.raises(HTTPException) as stale:
+        server.practice_miss(None, sid, miss, conn)
+    assert stale.value.status_code == 409
+    conn.rollback()
+    server.answer(None, drill, 0, new, "A", 3, 100, conn)
+    original = sessions.complete_session(conn, sid)
+    assert (original["correct"], original["total"]) == (1, 2)
+    assert b"No fresh question" in server.review(None, sid, conn).body
