@@ -1,9 +1,11 @@
 import json
+from io import BytesIO
 
 import pytest
 from conftest import add_question
+from PIL import Image
 
-from satprep.corpus.qbank_fetch import _normalize, insert_qbank_row
+from satprep.corpus.qbank_fetch import _normalize, insert_qbank_row, legacy_text
 
 META = {
     "external_id": "ext-1",
@@ -166,14 +168,14 @@ def test_normalize_extracts_svg_figure_and_keeps_visible_text(fig_dirs):
     name = row["images"][0]
     saved = fig_dirs / name
     assert saved.exists() and saved.stat().st_size > 0
-    assert b"<svg" in saved.read_bytes()
+    assert Image.open(saved).format == "PNG"
     # no markup leaked into the cleaned text
     assert "<svg" not in row["passage"] and "rect" not in row["passage"]
     assert "<svg" not in row["stem"]
     # the visible text around the figure is intact
     assert "scatterplot shows yield" in row["passage"]
-    # text inside the svg (axis label) is preserved
-    assert "yield (tons)" in row["passage"]
+    assert "yield (tons)" not in row["passage"]
+    assert "yield (tons)" in legacy_text(DETAIL_FIG)[0]
 
 
 def test_normalize_without_figures_leaves_images_empty(fig_dirs):
@@ -182,31 +184,25 @@ def test_normalize_without_figures_leaves_images_empty(fig_dirs):
     assert not any(fig_dirs.iterdir())
 
 
-def test_normalize_extracts_data_uri_image_and_skips_malformed(fig_dirs):
-    """<img src=\"data:image/png;base64,...\"> figures are saved; malformed
-    data URIs (no base64 payload / bad base64) are skipped without crashing,
-    and no unknown file suffix can reach disk."""
-    import base64 as b64
+def chart_png(color="black"):
+    out = BytesIO()
+    image = Image.new("RGBA", (5, 5), "white")
+    image.paste(color, (2, 2, 3, 3))
+    image.save(out, "PNG")
+    return out.getvalue()
 
-    png = b64.b64encode(b"\x89PNG\r\n\x1a\n").decode()
-    detail = {
-        **DETAIL,
-        "stimulus": (
-            f'<img src="data:image/png;base64,{png}">'
-            '<img src="data:image/png;base64,not-valid-base64!!!">'
-            '<img src="data:image/svg%0a%0aevil">'  # no payload at all
-        ),
-        "externalid": "ext-img",
-    }
-    meta = dict(META, external_id="ext-img")
-    row = _normalize(detail, meta)
 
-    assert len(row["images"]) == 1
-    assert row["images"][0].endswith(".png")
-    saved = fig_dirs / row["images"][0]
-    assert saved.read_bytes() == b"\x89PNG\r\n\x1a\n"
-    # malformed img tags were left as text, not written anywhere
-    assert [p.suffix for p in fig_dirs.iterdir()] == [".png"]
+def test_normalize_rejects_partial_or_truncated_images(fig_dirs):
+    import base64
+
+    png = base64.b64encode(chart_png()).decode()
+    for bad in ["not-valid-base64!!!", "iVBORw0KGgo="]:
+        detail = dict(
+            DETAIL,
+            stimulus=f'<img src="data:image/png;base64,{png}"><img src="data:image/png;base64,{bad}">',
+        )
+        assert _normalize(detail, META) is None
+        assert not any(fig_dirs.iterdir())
 
 
 def test_normalize_saves_multiline_base64_data_uri(fig_dirs):
@@ -217,7 +213,7 @@ def test_normalize_saves_multiline_base64_data_uri(fig_dirs):
     inside the payload must be stripped before decoding."""
     import base64 as b64
 
-    payload = b64.b64encode(b"\x89PNG\r\n\x1a\n" + bytes(range(200))).decode()
+    payload = b64.b64encode(chart_png()).decode()
     wrapped = "\n".join(payload[i : i + 40] for i in range(0, len(payload), 40))
     assert "\n" in wrapped  # the shape that used to be dropped
     detail = {
@@ -229,7 +225,7 @@ def test_normalize_saves_multiline_base64_data_uri(fig_dirs):
 
     assert len(row["images"]) == 1, "wrapped base64 payload was silently dropped"
     saved = fig_dirs / row["images"][0]
-    assert saved.read_bytes() == b"\x89PNG\r\n\x1a\n" + bytes(range(200))
+    assert saved.read_bytes() == chart_png()
 
 
 def test_normalize_skips_whitespace_only_payload(fig_dirs):
@@ -244,7 +240,7 @@ def test_normalize_skips_whitespace_only_payload(fig_dirs):
     }
     row = _normalize(detail, dict(META, external_id="ext-blank"))
 
-    assert row["images"] == []
+    assert row is None
     assert not any(fig_dirs.iterdir()), "whitespace-only payload must not be saved"
 
 
@@ -267,7 +263,7 @@ def test_figures_in_both_fields_get_unique_numbers(fig_dirs):
     # passage/stimulus first), so the display list is stimulus-figure-2 then
     # stem-figure-1 — but both distinct numbers are preserved.
     names = [n.rsplit("-", 1)[1] for n in row["images"]]
-    assert sorted(names) == ["1.svg", "2.svg"]
+    assert sorted(names) == ["1.png", "2.png"]
 
 
 def test_mixed_formats_extracted_in_document_order(fig_dirs):
@@ -276,7 +272,7 @@ def test_mixed_formats_extracted_in_document_order(fig_dirs):
     so 'the first graph' references must match the display."""
     import base64 as b64
 
-    png = b64.b64encode(b"\x89PNG\r\n\x1a\n").decode()
+    png = b64.b64encode(chart_png()).decode()
     detail = {
         **DETAIL,
         "stimulus": (
@@ -285,7 +281,7 @@ def test_mixed_formats_extracted_in_document_order(fig_dirs):
         "externalid": "ext-mix",
     }
     row = _normalize(detail, dict(META, external_id="ext-mix"))
-    assert [n.rsplit(".", 1)[1] for n in row["images"]] == ["png", "svg"]
+    assert [n.rsplit(".", 1)[1] for n in row["images"]] == ["png", "png"]
     assert [n.rsplit("-", 1)[1].split(".")[0] for n in row["images"]] == ["1", "2"]
 
 
@@ -392,14 +388,14 @@ def test_external_identity_picks_most_recently_ingested_on_duplicate(db, fig_dir
 
     conn, _path = db
     # Two legacy active rows for the same external_id: older (id=1) and newer (id=2).
-    for n, passage in [(1, "older passage"), (2, "newer passage")]:
+    for n, passage in [(1, "older passage"), (2, "The scatterplot shows yield versus rainfall.")]:
         conn.execute(
             """INSERT INTO questions (fingerprint, source, source_test, source_question_number,
                  module, passage, stem, choices_json, correct_letter, rationale, images_json,
                  official_domain, official_skill, skill_source, difficulty, pool,
                  seen_benchmark, is_new_bank, import_batch, imported_at, provenance_json)
                VALUES (?, 'college_board_question_bank', 'ext-fig', '', '',
-                 ?, 'stem text here', '["a","b","c","d"]', 'A', '', '[]',
+                 ?, 'Which choice most effectively uses data from the graph to complete the text?', '["opt A","opt B","opt C","opt D"]', 'C', '', '[]',
                  '', 'Inferences', 'metadata', 'hard', 'fresh_training',
                  0, 1, 'old', '2026-01-01', '{"external_id":"ext-fig"}')""",
             (f"legacy-{n}", passage),
@@ -638,9 +634,9 @@ def test_backfill_figures_respects_limit(db, fig_dirs, monkeypatch):
             "skill_desc": "Inferences",
             "difficulty": "H",
         }
-        detail = dict(DETAIL_FIG)
+        detail = dict(DETAIL_FIG, externalid=ext)
         detail["stimulus"] = f"<p>The scatterplot shows yield versus rainfall. Variant {n}.</p>"
-        row = _normalize(detail, meta)
+        row = _normalize(dict(detail, stimulus=detail["stimulus"] + SVG), meta)
         insert_qbank_row(conn, row, batch="bfill-lim")
     conn.execute(
         "UPDATE questions SET images_json='[]', visuals_json='[]' WHERE source='college_board_question_bank'"
@@ -651,7 +647,12 @@ def test_backfill_figures_respects_limit(db, fig_dirs, monkeypatch):
 
     def fake_fetch(ext):
         fetched.append(str(ext))
-        return DETAIL_FIG
+        n = ord(ext[-1]) - 96
+        return dict(
+            DETAIL_FIG,
+            externalid=ext,
+            stimulus=f"<p>The scatterplot shows yield versus rainfall. Variant {n}.</p>" + SVG,
+        )
 
     monkeypatch.setattr(qbank_fetch, "fetch_question", fake_fetch)
 

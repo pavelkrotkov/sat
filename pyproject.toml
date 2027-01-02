@@ -12,13 +12,14 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-bank = ["pillow>=13.0.0"]
+bank = ["pillow>=13.0.0", "resvg-py==0.6.0"]
 
 [project.scripts]
 satprep = "satprep.cli:main"
 
 [dependency-groups]
 dev = [
+    "resvg-py==0.6.0",
     "pillow>=13.0.0",
     "pre-commit>=4.6.2",
     "pytest>=8",

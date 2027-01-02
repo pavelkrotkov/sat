@@ -59,7 +59,7 @@ def test_offline_bank_is_reproducible_and_usable(tmp_path, db):
         },
         {"kind": "image", "file": key},
     ]
-    assert row["fingerprint"] == fingerprint(ROW["passage"], ROW["stem"], ROW["choices"])
+    assert row["fingerprint"] != fingerprint(ROW["passage"], ROW["stem"], ROW["choices"])
     assert row["tags"]
     assert row["difficulty"] == "medium"
     assert rows["toy-2"]["difficulty"] == ""

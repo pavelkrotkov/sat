@@ -81,13 +81,16 @@ def _import_questions(conn, bank: dict) -> None:
         if (
             ext in excluded_ids
             or fp in excluded
+            or fingerprint(row["passage"], row["stem"], [c["text"] for c in row["choices"]])
+            in excluded
             or fingerprint(row["passage"], row["stem"], []) in excluded
         ):
             if ext:
                 # Bank releases may change wording and IDs on separate refreshes.
                 conn.execute("INSERT OR IGNORE INTO retired_bank_aliases VALUES (?,?)", (ext, fp))
             continue
-        insert_qbank_row(conn, row, bank["checksum"])
+        if insert_qbank_row(conn, row, bank["checksum"]) == "invalid":
+            raise ValueError("Visual does not match the existing question")
         match = conn.execute(
             "SELECT id FROM questions WHERE active=1 AND fingerprint=?", (fp,)
         ).fetchone()

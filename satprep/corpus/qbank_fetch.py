@@ -12,7 +12,6 @@ Endpoints used:
   POST .../digital/get-question           -> full content {external_id}
 """
 
-import base64
 import html as html_mod
 import json
 import re
@@ -23,13 +22,14 @@ import urllib.request
 from datetime import UTC, datetime
 from pathlib import Path
 
-from bs4 import BeautifulSoup
-
 from .. import config
 from ..clock import utc_now
 from ..config import SKILL_TO_DOMAIN
+from . import chart
 from . import fingerprint as fpmod
 from .identity import match_question, storage_key
+from .visual_import import has_visual_markup, normalize_media, visual_fingerprint
+from .visual_import import sanitize_table as sanitize_table
 
 BASE = "https://qbank-api.collegeboard.org/msreportingquestionbank-prod/questionbank"
 SAT_RW_ASMT = 99  # SAT
@@ -43,66 +43,6 @@ FIGURE_DIR = config.IMAGES_DIR
 _DIFFICULTY_MAP = {"H": "hard", "M": "medium", "L": "easy", "E": "easy"}
 
 _STRIPTAGS = re.compile(r"<[^>]+>")
-_SVG_RE = re.compile(r"<svg\b.*?</svg>", re.IGNORECASE | re.DOTALL)
-_TABLE_RE = re.compile(r"<table\b.*?</table>", re.IGNORECASE | re.DOTALL)
-_IMG_DATA_RE = re.compile(
-    r"<img\b[^>]*?\bsrc=(['\"])(data:image/(?:png|jpe?g|gif|webp|svg\+xml);base64,[^'\"]+)\1",
-    re.IGNORECASE | re.DOTALL,
-)
-# One document-order pass over all visual shapes. Group 1 holds the
-# data-URI payload, set only by the <img> branch (an <img> inside a <figure>
-# is consumed by the figure branch first, at the earlier offset).
-_ANY_FIGURE_RE = re.compile(
-    r"<figure\b.*?</figure>"
-    r"|<svg\b.*?</svg>"
-    r"|<table\b.*?</table>"
-    r"|<img\b[^>]*?\bsrc=(?:['\"])("
-    r"data:image/(?:png|jpe?g|gif|webp|svg\+xml);base64,[^'\"]+)(?:['\"][^>]*)?>",
-    re.IGNORECASE | re.DOTALL,
-)
-
-#: Sanitized visual records look like {'kind': 'table', 'html': '<table …>'}
-#: or {'kind': 'image', 'file': 'eqb-…-figure-1.svg'}. The template renders
-#: table html with |safe — sanitization here is the ONLY reason that is
-#: acceptable, so the output must be structurally limited to the allowlist.
-_TABLE_ALLOWED_TAGS = {
-    "table",
-    "caption",
-    "thead",
-    "tbody",
-    "tfoot",
-    "tr",
-    "th",
-    "td",
-    "col",
-    "colgroup",
-}
-_TABLE_ALLOWED_ATTRS = {
-    "th": {"scope", "colspan", "rowspan"},
-    "td": {"colspan", "rowspan", "headers"},
-    "col": {"span"},
-}
-#: Inline formatting the EQB wraps around cell values. These are unwrapped —
-#: the tag is removed but its text is kept, so a cell written as
-#: <td><p>3.1</p></td> or <td><strong>3.1</strong></td> still yields "3.1".
-#: Only content-bearing dangerous tags (script/style) are decomposed whole.
-_TABLE_UNWRAP_TAGS = {
-    "p",
-    "div",
-    "span",
-    "em",
-    "strong",
-    "b",
-    "i",
-    "u",
-    "sub",
-    "sup",
-    "br",
-    "ul",
-    "ol",
-    "li",
-}
-_TABLE_DANGEROUS_TAGS = {"script", "style"}
 
 
 def _post(url: str, payload: dict, retries: int = 3) -> object:
@@ -132,214 +72,6 @@ def _clean_html(html: str | None) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-#: Global write guard for figure files. Cleared by the audit-only backfill so
-#: `_normalize` can report what WOULD be written without recreating files on
-#: disk (round-2 finding: the missing-file audit was always zero because
-#: normalization re-saved every figure before the existence check ran).
-_WRITE_FIGURES = True
-
-
-def _save_figure(ext_id: str, index: int, content: bytes, suffix: str, image_dir: Path) -> str:
-    """Write one figure into image_dir; returns the bare filename stored in
-    images_json (the template renders /figures/<name> via the basename filter)."""
-    name = f"eqb-{ext_id}-figure-{index}.{suffix}"
-    if _WRITE_FIGURES:
-        image_dir.mkdir(parents=True, exist_ok=True)
-        (image_dir / name).write_bytes(content)
-    return name
-
-
-def _table_id_map(table, id_prefix: str) -> dict[str, str]:
-    id_map: dict[str, str] = {}
-    for index, th in enumerate(table.find_all("th"), 1):
-        source = th.get("id")
-        if isinstance(source, str) and source:
-            id_map[source] = f"{id_prefix}-th-{index}"
-    return id_map
-
-
-def _attr_value(raw: object) -> str:
-    if raw is None:
-        return ""
-    if isinstance(raw, str):
-        return raw
-    if isinstance(raw, (list, tuple)):
-        return " ".join(str(part) for part in raw if part is not None)
-    return str(raw)
-
-
-def _normalize_table_attr(tag, attr: str, id_map: dict[str, str]) -> None:
-    value = _attr_value(tag.get(attr))
-    if tag.name == "th" and attr == "id" and value in id_map:
-        tag["id"] = id_map[value]
-        return
-    if attr == "headers":
-        tokens = [id_map[token] for token in value.split() if token in id_map]
-        if tokens:
-            tag["headers"] = " ".join(tokens)
-        else:
-            del tag["headers"]
-        return
-    if tag.name == "th" and attr == "scope":
-        if value.lower() not in {"row", "col", "rowgroup", "colgroup"}:
-            del tag["scope"]
-        return
-    if attr not in _TABLE_ALLOWED_ATTRS.get(tag.name, set()) or not re.fullmatch(
-        r"[0-9a-zA-Z\s]+", value or ""
-    ):
-        del tag[attr]
-
-
-def _normalize_table_tag(tag, id_map: dict[str, str]) -> None:
-    if tag.name in _TABLE_DANGEROUS_TAGS:
-        tag.decompose()
-        return
-    if tag.name not in _TABLE_ALLOWED_TAGS:
-        if tag.name in _TABLE_UNWRAP_TAGS:
-            if tag.name == "br":
-                tag.replace_with(" ")
-            else:
-                tag.unwrap()
-        elif tag.name == "img":
-            alt = tag.get("alt")
-            if isinstance(alt, str) and alt:
-                tag.replace_with(alt)
-            else:
-                tag.decompose()
-        else:
-            tag.decompose()
-        return
-    for attr in list(tag.attrs):
-        _normalize_table_attr(tag, attr, id_map)
-
-
-def sanitize_table(html: str, id_prefix: str = "eqb") -> str | None:
-    """Reduce arbitrary `<table>` markup to a safe, accessible subset.
-
-    Issue #46: the EQB embeds data tables as real `<figure class="table">`
-    HTML. Persisting them as first-class visuals needs a representation that
-    is safe to render with `|safe` in Jinja — the allowlist is the whole
-    point: only table-structure tags survive, every attribute except the
-    layout ones below is dropped, and no script/style/event/URL content
-    (or nested markup) can ride along.
-
-    Cell values wrapped in harmless inline markup (`<p>`, `<strong>`,
-    `<sup>`…) are unwrapped so their text survives; only dangerous
-    content-bearing tags (`script`/`style`) are decomposed whole.
-    `id_prefix` distinguishes the header ids of one table from another so
-    several tables in a question never collide on duplicate DOM ids.
-
-    Returns a normalized `<table>…</table>` string with cells' visible text,
-    or None when the markup contains no table at all.
-    """
-    if not html:
-        return None
-    soup = BeautifulSoup(html, "html.parser")
-    table = soup.find("table")
-    if table is None:
-        return None
-    id_map = _table_id_map(table, id_prefix)
-    # Process the root <table> element together with its descendants: the
-    # root carries its own attributes that the descendant pass would miss.
-    for tag in [table, *table.find_all(True)]:
-        _normalize_table_tag(tag, id_map)
-    # Tables whose cells carry no text (or whose structure collapsed to
-    # nothing) are useless to a student; skip rather than persist a husk.
-    if not any((tag.get_text(strip=True)) for tag in table.find_all(["th", "td"])):
-        return None
-    return str(table)
-
-
-def _payload_img_data(data: str) -> tuple[str, bytes, str] | None:
-    """Decode one data-URI <img> payload, or None to skip (keep text)."""
-    if "," not in data:
-        return None
-    b64 = re.sub(r"\s+", "", data.split(",", 1)[1])
-    if not b64:
-        return None
-    mime = data[len("data:image/") :].split(";", 1)[0].lower()
-    suffix = {"jpeg": "jpg", "svg+xml": "svg"}.get(mime) or mime
-    suffix = suffix.rsplit("/", 1)[-1].split("+", 1)[-1]
-    if not suffix.isalnum() or len(suffix) > 5:
-        return None
-    try:
-        return "image", base64.b64decode(b64, validate=True), suffix
-    except Exception:
-        return None
-
-
-def _visual_payload(
-    match: re.Match, ext_id: str, table_seq: int
-) -> tuple[list[tuple[str, bytes, str]], int]:
-    block = match.group(0)
-    data = match.group(1)
-    if data is not None:
-        image = _payload_img_data(data)
-        return ([image] if image is not None else []), table_seq
-    table = _TABLE_RE.search(block)
-    if table:
-        sanitized = sanitize_table(table.group(0), id_prefix=f"eqb-{ext_id}-t{table_seq}")
-        if sanitized is not None:
-            return [("table", sanitized.encode("utf-8"), "html")], table_seq + 1
-    svg = _SVG_RE.search(block)
-    if svg:
-        return [("image", svg.group(0).encode("utf-8"), "svg")], table_seq
-    records = []
-    for inner in _IMG_DATA_RE.finditer(block):
-        image = _payload_img_data(inner.group(2))
-        if image is not None:
-            records.append(image)
-    return records, table_seq
-
-
-def _extract_visuals(
-    ext_id: str, html: str, image_dir: Path, start_index: int = 1, table_seq: int = 1
-) -> tuple[str, list[dict], int, int]:
-    """Pull inline visuals (figures AND data tables) out of EQB HTML.
-
-    Returns (remaining_html, visual_records, next_index, next_table_seq). One
-    document-order pass over <figure> blocks, bare inline <svg>, data-URI
-    <img> tags, and <table> blocks.
-
-    - Figures (svg/data-URI) are saved to image_dir; their record is
-      {'kind': 'image', 'file': <bare filename>} and the template renders
-      /figures/<file>.
-    - Tables are sanitized via `sanitize_table`; their record is
-      {'kind': 'table', 'html': '<table …>'}. The stored text fallback
-      (caption + cell text flattened, below) keeps the cleaned
-      passage/stem/fingerprint identical to what the old ingest stored.
-
-    The matched markup is replaced by its visible text (SVG <text> nodes,
-    <figcaption>, alt text, and for tables the caption + cell text) so that
-    axis labels and captions still reach the cleaned passage/stem — which
-    keeps legacy fingerprints (computed from the fully stripped text) stable
-    across re-imports. `start_index`/`next_index` let callers share one
-    numbering across multiple HTML fields (stem + stimulus) so filenames stay
-    unique in document order; `table_seq`/`next_table_seq` do the same so
-    header id prefixes stay unique across every table in one question.
-    """
-    visuals: list[dict] = []
-    index = start_index
-    tseq = table_seq
-
-    def _repl(match: re.Match) -> str:
-        nonlocal index, tseq
-        payload, tseq = _visual_payload(match, ext_id, tseq)
-        for got in payload:
-            kind, content, suffix = got
-            if kind == "table":
-                visuals.append({"kind": "table", "html": content.decode("utf-8")})
-            else:
-                name = _save_figure(ext_id, index, content, suffix, image_dir)
-                visuals.append({"kind": "image", "file": name})
-            index += 1
-        # always leave the visible text (labels, captions, alt) in place
-        return _clean_html(match.group(0)) or " "
-
-    remaining = _ANY_FIGURE_RE.sub(_repl, html)
-    return remaining, visuals, index, tseq
-
-
 def list_questions(
     domains: list[str] | None = None, assessment: int = SAT_RW_ASMT, test: int = SAT_RW_TEST
 ) -> list[dict]:
@@ -362,9 +94,11 @@ def fetch_question(external_id: str) -> dict | None:
         return None
 
 
-def _normalize(detail: dict, meta: dict, image_dir: Path | None = None) -> dict | None:
+def _answers(detail):
     options = detail.get("answerOptions") or []
-    if len(options) < 2:
+    if len(options) < 2 or not all(isinstance(o, dict) for o in options):
+        return None
+    if any(has_visual_markup(option.get("content") or "") for option in options):
         return None
     letters = [chr(ord("A") + i) for i in range(len(options))]
     correct_letter = ""
@@ -381,43 +115,38 @@ def _normalize(detail: dict, meta: dict, image_dir: Path | None = None) -> dict 
             if o.get("id") in keys:
                 correct_letter = letters[i]
                 break
-    if not correct_letter:
+    if correct_letter not in letters or not all(c["text"] for c in choices):
         return None
     for c in choices:
         c["is_correct"] = c["letter"] == correct_letter
+    return choices, correct_letter
+
+
+def _normalize(
+    detail: dict, meta: dict, image_dir: Path | None = None, *, audit_only=False, assets=None
+) -> dict | None:
+    answers = _answers(detail)
+    if not answers:
+        return None
+    choices, correct_letter = answers
     difficulty = meta.get("difficulty") or ""
     difficulty = _DIFFICULTY_MAP.get(
         str(difficulty).strip().upper(), str(difficulty).strip().lower()
     )
-    # Visuals (graphs/diagrams/tables) live inline in the stem and stimulus
-    # HTML. Save them before _clean_html strips markup; their visible text
-    # (labels, captions, cell text) is left in place so the stored text still
-    # matches legacy rows.
-    image_dir = image_dir if image_dir is not None else FIGURE_DIR
     ext_id = str(meta.get("external_id") or detail.get("externalid") or "")
-    # One numbering across both fields so stem+stimulus visuals never
-    # collide on a filename or header id, in document order within each field.
-    stem_html, stem_visuals, nxt, stem_tseq = _extract_visuals(
-        ext_id, detail.get("stem") or "", image_dir
-    )
-    stim_html, stim_visuals, _, _ = _extract_visuals(
-        ext_id,
-        detail.get("stimulus") or "",
-        image_dir,
-        start_index=nxt,
-        table_seq=stem_tseq,
-    )
-    # Round-4 finding: the page renders the passage/stimulus, then the stem,
-    # so stimulus visuals precede stem visuals in the display list — the
-    # reverse would pair a stem reference with the wrong picture.
-    visuals = stim_visuals + stem_visuals
-    images = [v["file"] for v in visuals if v.get("kind") == "image"]
+    if detail.get("externalid") and str(detail["externalid"]) != ext_id:
+        return None
+    stimulus = detail.get("stimulus") or ""
+    stem = detail.get("stem") or ""
+    try:
+        media = normalize_media(
+            stimulus, stem, None if audit_only else image_dir or FIGURE_DIR, assets=assets
+        )
+    except ValueError:
+        return None
     return {
-        "passage": _clean_html(stim_html),
-        "stem": _clean_html(stem_html),
+        **media,
         "choices": choices,
-        "images": images,
-        "visuals": visuals,
         "correct": correct_letter,
         "domain": meta.get("primary_class_cd_desc", ""),
         "skill": meta.get("skill_desc", ""),
@@ -557,13 +286,27 @@ def insert_qbank_row(conn, row: dict, batch: str) -> str:
     choices = row["choices"]
     if len(choices) < 2 or not row["correct"]:
         return "invalid"
-    fp = fpmod.fingerprint(row["passage"], row["stem"], [c["text"] for c in choices])
     images = row.get("images") or []
     visuals = row.get("visuals") or []
+    fp = row.get("fingerprint") or visual_fingerprint(
+        row["passage"], row["stem"], [c["text"] for c in choices], visuals
+    )
     media = (images, visuals, json.dumps(images), json.dumps(visuals))
-    existing = match_question(conn, row, fp)
+    existing = _prior_question(conn, row, fp)
     if not existing:
         return _insert_new_qbank_row(conn, row, batch, fp, choices, media)
+    if visuals and not _matches_source(existing, row):
+        return "invalid"
+    if (
+        visuals
+        and existing["source"] == "college_board_question_bank"
+        and existing["visuals_json"] == "[]"
+        and existing["images_json"] == "[]"
+    ):
+        conn.execute(
+            "UPDATE questions SET passage=?,stem=? WHERE id=?",
+            (row["passage"], row["stem"], existing["id"]),
+        )
     if existing["choices_json"] == "[]":
         return _reconcile_choice_less(conn, existing["id"], row, existing, fp, media)
     return _reconcile_duplicate_metadata(conn, existing["id"], row, existing, media)
@@ -639,6 +382,7 @@ def fetch_qbank(
         if row is None:
             stats["invalid"] += 1
             continue
+        row["_legacy"] = legacy_text(detail)
         outcome = insert_qbank_row(conn, row, batch)
         stats[outcome] = stats.get(outcome, 0) + 1
         if i % 50 == 0:
@@ -655,7 +399,7 @@ def fetch_qbank(
 
 def _visual_query(hint: bool) -> str:
     sql = (
-        "SELECT id, source_question_number, provenance_json, images_json, visuals_json"
+        "SELECT id,source_question_number,provenance_json,passage,stem,choices_json,correct_letter"
         " FROM questions"
         " WHERE source='college_board_question_bank' AND active=1"
         " AND visuals_json IN ('[]','','null')"
@@ -690,7 +434,7 @@ def _missing_visual_files(conn) -> int:
     return missing
 
 
-def _fetch_visual_candidate(row) -> tuple[bool, list[dict], list[str]] | None:
+def _fetch_visual_candidate(row, audit_only):
     try:
         external_id = (
             json.loads(row["provenance_json"] or "{}").get("external_id")
@@ -704,15 +448,69 @@ def _fetch_visual_candidate(row) -> tuple[bool, list[dict], list[str]] | None:
     if detail is None:
         return None
     source = f"{detail.get('stem') or ''} {detail.get('stimulus') or ''}"
-    had_markup = bool(re.search(r"<(figure|table|svg|img)\b", source, re.I))
-    normalized = _normalize(detail, {"external_id": str(external_id)})
-    visuals = normalized["visuals"] if normalized else []
-    images = [visual["file"] for visual in visuals if visual.get("kind") == "image"]
-    return had_markup, visuals, images
+    had_markup = has_visual_markup(source)
+    if not had_markup:
+        return False, None
+    meta = {"external_id": str(external_id)}
+    assets = {}
+    candidate = _normalize(detail, meta, audit_only=True, assets=assets)
+    if candidate:
+        candidate["_legacy"] = legacy_text(detail)
+    if not candidate or not _matches_source(row, candidate):
+        return True, None
+    if not audit_only:
+        chart.publish(assets, FIGURE_DIR)
+    return True, candidate
+
+
+def legacy_text(detail):
+    return _clean_html(detail.get("stimulus")), _clean_html(detail.get("stem"))
+
+
+def _source_texts(row):
+    texts = {(row["passage"], row["stem"])}
+    for key in ("_legacy", "_raw"):
+        if key in row:
+            texts.add(row[key])
+    return texts
+
+
+def _matches_source(existing, candidate):
+    def normalized(pair):
+        return tuple(" ".join(value.split()) for value in pair)
+
+    if normalized((existing["passage"], existing["stem"])) not in {
+        normalized(pair) for pair in _source_texts(candidate)
+    }:
+        return False
+    choices = json.loads(existing["choices_json"])
+    if not choices:
+        return not existing["correct_letter"] or existing["correct_letter"] == candidate["correct"]
+    return existing["correct_letter"] == candidate["correct"] and [
+        c["text"] for c in candidate["choices"]
+    ] == [c.get("text") if isinstance(c, dict) else c for c in choices]
+
+
+def _prior_question(conn, row, fp):
+    match = match_question(conn, row, fp)
+    if match or not (row.get("visuals") or "_raw" in row):
+        return match
+    # Pre-visual imports and Bluebook stored text fingerprints. Never merge
+    # two bank records with distinct visuals solely because prose matches.
+    for passage, stem in sorted(_source_texts(row)):
+        legacy = fpmod.fingerprint(passage, stem, [c["text"] for c in row["choices"]])
+        old = match_question(conn, {**row, "passage": passage, "stem": stem}, legacy)
+        if old and (
+            old["source"] != "college_board_question_bank"
+            or old["visuals_json"] == "[]"
+            or old["fingerprint"] == legacy
+        ):
+            return old
+    return None
 
 
 def _checkpoint_backfill(conn, index: int, total: int, stats: dict, label: str) -> None:
-    if index % 50 == 0:
+    if label != "audit" and index % 50 == 0:
         conn.commit()
         print(f"  {label} {index}/{total} … {stats}")
 
@@ -722,12 +520,14 @@ def _process_visual_candidate(
 ) -> None:
     sleep_s, audit_only = options
     stats["candidate"] += 1
-    result = _fetch_visual_candidate(row)
+    result = _fetch_visual_candidate(row, audit_only)
     if result is None:
         stats["failed"] += 1
         return
     stats["fetched"] += 1
-    had_markup, visuals, images = result
+    had_markup, candidate = result
+    visuals = candidate["visuals"] if candidate else []
+    images = candidate["images"] if candidate else []
     if not visuals:
         stats["still_empty"] += 1
         if had_markup:
@@ -740,13 +540,19 @@ def _process_visual_candidate(
         _checkpoint_backfill(conn, index, total, stats, "audit")
         time.sleep(sleep_s)
         return
-    if not visuals:
+    if not candidate:
         _checkpoint_backfill(conn, index, total, stats, "backfill")
         time.sleep(sleep_s)
         return
     conn.execute(
-        "UPDATE questions SET images_json=?, visuals_json=? WHERE id=?",
-        (json.dumps(images), json.dumps(visuals), row["id"]),
+        "UPDATE questions SET images_json=?, visuals_json=?, passage=?,stem=? WHERE id=?",
+        (
+            json.dumps(images),
+            json.dumps(visuals),
+            candidate["passage"],
+            candidate["stem"],
+            row["id"],
+        ),
     )
     _checkpoint_backfill(conn, index, total, stats, "backfill")
     time.sleep(sleep_s)
@@ -784,19 +590,10 @@ def backfill_visuals(
         "missing_files": 0,
     }
     stats["missing_files"] = _missing_visual_files(conn)
-    if audit_only:
-        # Round-2 (finding 3/4): audit must be purely read-only — do not
-        # write figures to disk while re-normalizing (the audit reports what
-        # WOULD be written, it does not write).
-        global _WRITE_FIGURES
-        _WRITE_FIGURES = False
-    try:
-        for index, row in enumerate(rows, 1):
-            _process_visual_candidate(conn, row, index, len(rows), stats, (sleep_s, audit_only))
-    finally:
-        if audit_only:
-            _WRITE_FIGURES = True
-    conn.commit()
+    for index, row in enumerate(rows, 1):
+        _process_visual_candidate(conn, row, index, len(rows), stats, (sleep_s, audit_only))
+    if not audit_only:
+        conn.commit()
     return stats
 
 

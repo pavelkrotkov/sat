@@ -18,11 +18,14 @@ from pathlib import Path
 from .. import config
 from ..clock import utc_now
 from . import fingerprint as fpmod
+from . import qbank_fetch
 from .bluebook import answer_letter as _letter
 from .bluebook import historical_correctness, interpret
+from .clean_bank import _normalize_qbank_choices, prepare_visuals
 from .identity import match_question, storage_key
 from .qbank_fetch import insert_qbank_row
 from .tagger import diagnose_attempt
+from .visual_import import has_visual_markup, normalize_media
 
 
 def _parse_bluebook_record(rec: dict, stats: dict, snapshots) -> tuple[dict, str]:
@@ -210,6 +213,35 @@ def ingest_bluebook(conn, *, records=None, snapshots: Path | None = None) -> dic
 # --------------------------------------------------------------- qbank -----
 
 
+def _records(path):
+    if path.suffix.lower() == ".ndjson":
+        return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
+    data = json.loads(path.read_text())
+    if isinstance(data, dict):
+        return data.get("questions") or data.get("items") or [data]
+    return data
+
+
+def _eqb_detail(item):
+    return (
+        bool(item.get("answerOptions"))
+        and all(isinstance(o, dict) and "content" in o for o in item["answerOptions"])
+        and ("keys" in item or isinstance(item.get("correct_answer"), list))
+    )
+
+
+def _norm_key(k: str) -> str:
+    return re.sub(r"[^a-z]", "", k.lower())
+
+
+def _field(d: dict, *names, default=""):
+    keys = {_norm_key(n) for n in names}
+    for k, v in d.items():
+        if _norm_key(k) in keys:
+            return v
+    return default
+
+
 def _qbank_rows_from_file(path: Path) -> list[dict]:
     """Normalize supported official export shapes into row dicts.
 
@@ -221,41 +253,33 @@ def _qbank_rows_from_file(path: Path) -> list[dict]:
     rows: list[dict] = []
     suffix = path.suffix.lower()
 
-    def norm_key(k: str) -> str:
-        return re.sub(r"[^a-z]", "", k.lower())
-
-    def get(d: dict, *names, default=""):
-        keys = {norm_key(n) for n in names}
-        for k, v in d.items():
-            if norm_key(k) in keys:
-                return v
-        return default
-
     if suffix in (".json", ".ndjson"):
-        raw = path.read_text()
-        data = (
-            json.loads(raw)
-            if not path.name.endswith(".ndjson")
-            else [json.loads(line) for line in raw.splitlines() if line.strip()]
-        )
-        if isinstance(data, dict):
-            data = data.get("questions") or data.get("items") or [data]
-        for item in data:
+        for item in _records(path):
+            if isinstance(item.get("correct_answer"), list) and not _eqb_detail(item):
+                item["correct_answer"] = next(iter(item["correct_answer"]), "")
+            if _eqb_detail(item):
+                rows.append({"detail": item})
+                continue
             rows.append(
                 {
-                    "passage": str(get(item, "passage", "stimulus", default="")),
-                    "stem": str(get(item, "stem", "question", "questiontext", default="")),
-                    "choices": get(item, "choices", "answeroptions", "options", default=[]),
+                    "passage": str(_field(item, "passage", "stimulus", default="")),
+                    "stem": str(_field(item, "stem", "question", "questiontext", default="")),
+                    "choices": _field(item, "choices", "answeroptions", "options", default=[]),
                     "correct": str(
-                        get(item, "correct", "correctanswer", "answerkey", "answer", default="")
+                        _field(item, "correct", "correctanswer", "answerkey", "answer", default="")
                     ),
-                    "domain": str(get(item, "domain", "contentdomain", default="")),
-                    "skill": str(get(item, "skill", "skillknowledge", "testingpoint", default="")),
+                    "domain": str(_field(item, "domain", "contentdomain", default="")),
+                    "skill": str(
+                        _field(item, "skill", "skillknowledge", "testingpoint", default="")
+                    ),
                     "difficulty": str(
-                        get(item, "difficulty", "level", "hardness", default="")
+                        _field(item, "difficulty", "level", "hardness", default="")
                     ).lower(),
-                    "rationale": str(get(item, "rationale", "explanation", default="")),
-                    "ext_id": str(get(item, "id", "questionid", default="")),
+                    "rationale": str(_field(item, "rationale", "explanation", default="")),
+                    "ext_id": str(
+                        _field(item, "id", "questionid", "ext_id", "external_id", default="")
+                    ),
+                    **{key: item[key] for key in ("visuals", "images") if key in item},
                 }
             )
     elif suffix == ".csv":
@@ -263,19 +287,21 @@ def _qbank_rows_from_file(path: Path) -> list[dict]:
             for row in csv.DictReader(fh):
                 rows.append(
                     {
-                        "passage": str(get(row, "passage", "stimulus", default="")),
-                        "stem": str(get(row, "stem", "question", default="")),
+                        "passage": str(_field(row, "passage", "stimulus", default="")),
+                        "stem": str(_field(row, "stem", "question", default="")),
                         "choices": [
-                            v for k, v in row.items() if norm_key(k).startswith("choice") and v
+                            v for k, v in row.items() if _norm_key(k).startswith("choice") and v
                         ],
                         "correct": str(
-                            get(row, "correct", "correctanswer", "answerkey", "answer", default="")
+                            _field(
+                                row, "correct", "correctanswer", "answerkey", "answer", default=""
+                            )
                         ),
-                        "domain": str(get(row, "domain", default="")),
-                        "skill": str(get(row, "skill", default="")),
-                        "difficulty": str(get(row, "difficulty", "level", default="")).lower(),
-                        "rationale": str(get(row, "rationale", "explanation", default="")),
-                        "ext_id": str(get(row, "id", "questionid", default="")),
+                        "domain": str(_field(row, "domain", default="")),
+                        "skill": str(_field(row, "skill", default="")),
+                        "difficulty": str(_field(row, "difficulty", "level", default="")).lower(),
+                        "rationale": str(_field(row, "rationale", "explanation", default="")),
+                        "ext_id": str(_field(row, "id", "questionid", default="")),
                     }
                 )
     else:
@@ -286,25 +312,36 @@ def _qbank_rows_from_file(path: Path) -> list[dict]:
     return rows
 
 
-def _normalize_qbank_choices(raw) -> list[dict]:
-    choices = []
-    if isinstance(raw, str):
-        try:
-            raw = json.loads(raw)
-        except json.JSONDecodeError:
-            raw = [p.strip() for p in re.split(r";|\|", raw) if p.strip()]
-    if isinstance(raw, dict):
-        raw = [{"letter": k, "text": v} for k, v in raw.items()]
-    for i, item in enumerate(raw or []):
-        if isinstance(item, dict):
-            letter = _letter(str(item.get("letter") or chr(ord("A") + i)))
-            text = str(item.get("text") or "")
+def _prepare_import(row, path):
+    if "detail" in row:
+        detail = row["detail"]
+        normalized = qbank_fetch._normalize(detail, detail)
+        if normalized:
+            normalized["_legacy"] = qbank_fetch.legacy_text(detail)
+        return normalized
+    choices = _normalize_qbank_choices(row["choices"])
+    correct = _letter(row["correct"])
+    if len(choices) < 2 or sum(c["letter"] == correct for c in choices) != 1 or not correct:
+        return None
+    if any(not c["text"] or has_visual_markup(c["text"]) for c in choices):
+        return None
+    for c in choices:
+        c["is_correct"] = c["letter"] == correct
+    try:
+        if row.get("visuals") or row.get("images"):
+            media = prepare_visuals(row, path, qbank_fetch.FIGURE_DIR)
         else:
-            m = re.match(r"^\s*\(?([A-H])[\.\)]\s*(.*)$", str(item))
-            letter = m.group(1) if m else chr(ord("A") + i)
-            text = m.group(2) if m else str(item)
-        choices.append({"letter": letter, "text": text.strip(), "is_correct": False})
-    return choices
+            media = normalize_media(row["passage"], row["stem"], qbank_fetch.FIGURE_DIR)
+    except (ValueError, OSError):
+        return None
+    return {
+        **row,
+        **media,
+        "choices": choices,
+        "correct": correct,
+        "_raw": (row["passage"], row["stem"]),
+        "_legacy": (qbank_fetch._clean_html(row["passage"]), qbank_fetch._clean_html(row["stem"])),
+    }
 
 
 def ingest_qbank(conn, path_or_dir=None, batch_name: str | None = None) -> dict:
@@ -332,21 +369,18 @@ def ingest_qbank(conn, path_or_dir=None, batch_name: str | None = None) -> dict:
             continue
         for row in rows:
             stats["rows_seen"] += 1
-            choices = _normalize_qbank_choices(row["choices"])
-            correct = _letter(row["correct"])
-            if len(choices) < 2 or not correct:
+            row = _prepare_import(row, path)
+            if not row:
                 stats["invalid"] += 1
                 continue
-            for c in choices:
-                c["is_correct"] = c["letter"] == correct
-            row["choices"] = choices
-            row["correct"] = correct
             row["_provenance"] = {"import_file": str(path), "external_id": row.get("ext_id", "")}
             outcome = insert_qbank_row(conn, row, batch)
             if outcome == "added":
                 stats["added_fresh"] += 1
             elif outcome == "duplicate":
                 stats["duplicates"] += 1
+            else:
+                stats["invalid"] += 1
     return stats
 
 
