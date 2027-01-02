@@ -14,7 +14,7 @@
   {% elif plan and plan.questions %}
     {% set count = plan.questions|length %}
     <h2>Today’s practice · {{ plan.focus|replace('_', ' ') }}</h2>
-    <p class="lede">{{ count }} question{{ 's' if count != 1 }} · about {{ estimate.minutes }} minutes · untimed (default estimate of {{ estimate.default_minutes }} minutes per question)</p>
+    <p class="lede">{{ count }} question{{ 's' if count != 1 }} · about {{ estimate.minutes }} minutes · untimed (default estimate)</p>
     <p>{{ plan.reason }}</p>
     <form method="post" action="{{ prefix }}/daily">
       <button class="btn" name="action" value="start">Start today’s practice</button>

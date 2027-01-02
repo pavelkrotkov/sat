@@ -1015,7 +1015,7 @@ def test_effort_uses_saved_answers_and_recent_same_mode_times(live):
         for index, ms in enumerate([0, 900_000, 30_000, 60_000]):
             submit_answer(conn, sid, questions[index]["id"], "B", 3, ms)
         html = server_mod.question(None, sid, 4, conn=conn).body.decode()
-        assert "4 questions left · about 8 minutes (default estimate" in html
+        assert "4 questions left · about 5 minutes (default estimate" in html
         submit_answer(conn, sid, questions[6]["id"], "B", 3, 45_000)
         for page in (
             server_mod.question(None, sid, 4, conn=conn),
@@ -1043,7 +1043,8 @@ def test_progress_tracks_complete_sets_by_mode(live):
         finish("first", "AB")
         assert "Finish another set" in server_mod.dashboard(None, conn=conn).body.decode()
         finish("other", "AA", "targeted_drill")
-        finish("single", "A", count=1)
+        single = finish("single", "A", count=1)
+        assert b"Only complete sets" in server_mod.results(None, single, conn).body
         partial = finish("partial", "AA", count=3)
         conn.execute("UPDATE sessions SET status='completed' WHERE id=?", (partial,))
         finish("open", "A")
@@ -1056,3 +1057,13 @@ def test_progress_tracks_complete_sets_by_mode(live):
         assert "fell by 75.0 percentage points" in html
         assert "average of your previous 2 sessions" in html
         assert "75.0%" in server_mod.results(None, sid, conn=conn).body.decode()
+
+
+def test_estimate_matches_picker_and_trend_rounds_only_after_comparison(db):
+    from satprep.analytics import _comparison, effort_estimate
+
+    conn, _ = db
+    assert effort_estimate(conn, "targeted_drill", 12)["minutes"] == 15
+    assert effort_estimate(conn, "hard_mixed", 27)["minutes"] == 32
+    prior = [{"correct": 0, "n": 2}, {"correct": 1, "n": 3}]
+    assert _comparison(100 / 6, prior)["delta"] == 0

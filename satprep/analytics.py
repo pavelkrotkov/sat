@@ -285,8 +285,8 @@ def recent_session_scores(
     ]
 
 
-def mean_accuracy(sessions):
-    return round(sum(s["accuracy"] for s in sessions) / len(sessions), 1) if sessions else None
+def _percent(score):
+    return 100 * score["correct"] / score["n"]
 
 
 def effort_estimate(conn, mode, remaining):
@@ -305,12 +305,12 @@ def effort_estimate(conn, mode, remaining):
                 (mode,),
             )
         ]
-    default_minutes = 2 if len(times) < 3 else None
-    minutes = default_minutes or median(times) / 60000
+    default = len(times) < 3
+    minutes = (32 / 27 if mode in MODE_COMPOSITIONS else 2) if default else median(times) / 60000
     return {
         "remaining": remaining,
         "minutes": ceil(remaining * minutes),
-        "default_minutes": default_minutes,
+        "default": default,
     }
 
 
@@ -325,7 +325,7 @@ def practice_trends(conn, *, through=None):
         groups.setdefault(score["mode"], []).append(score)
     for sessions in groups.values():
         latest = sessions[0]
-        yield {"latest": latest, **_comparison(latest["accuracy"], sessions[1:6])}
+        yield {"latest": latest, **_comparison(_percent(latest), sessions[1:6])}
 
 
 def session_comparison(conn, session_id: str, summary: dict) -> dict:
@@ -334,16 +334,16 @@ def session_comparison(conn, session_id: str, summary: dict) -> dict:
         return trend
     total = summary.get("total") or 0
     accuracy = round(100 * summary.get("correct", 0) / total, 1) if total else None
-    return _comparison(accuracy, [])
+    return {"excluded": True, **_comparison(accuracy, [])}
 
 
 def _comparison(accuracy, previous):
-    baseline = mean_accuracy(previous)
+    baseline = sum(map(_percent, previous)) / len(previous) if previous else None
     delta = round(accuracy - baseline, 1) if accuracy is not None and baseline is not None else None
-    best = max((p["accuracy"] for p in previous), default=None)
+    best = max(map(_percent, previous), default=None)
     return {
-        "accuracy": accuracy,
-        "baseline": baseline,
+        "accuracy": round(accuracy, 1) if accuracy is not None else None,
+        "baseline": round(baseline, 1) if baseline is not None else None,
         "delta": delta,
         "previous": previous,
         "is_personal_best": (accuracy is not None and best is not None and accuracy > best),

@@ -12,6 +12,8 @@
     <span class="muted">
       {% if comparison.is_personal_best %}
         best of your recent sessions in this mode
+      {% elif comparison.excluded %}
+        Only complete sets of at least two questions count toward comparisons.
       {% elif comparison.delta is none %}
         No earlier comparable score in this mode.
       {% elif comparison.delta > 0 %}

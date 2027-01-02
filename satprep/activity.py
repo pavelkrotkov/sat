@@ -88,16 +88,13 @@ def _totals(db, start, now):
 
 
 def _trends(db):
-    groups = {}
-    for score in analytics.recent_session_scores(db, limit=None):
-        groups.setdefault(score["mode"], []).append(score)
-    for sessions in groups.values():
-        previous = sessions[1:6]
+    for trend in analytics.practice_trends(db):
+        previous = trend["previous"]
         yield {
-            "latest": sessions[0],
+            "latest": trend["latest"],
             "count": len(previous),
             "answers": sum(s["n"] for s in previous),
-            "baseline": analytics.mean_accuracy(previous),
+            "baseline": trend["baseline"],
         }
 
 
