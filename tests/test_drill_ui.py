@@ -768,6 +768,8 @@ def test_a_benchmark_never_shows_feedback_between_questions(live):
             conn=conn,
         )
         assert response.headers["location"] == f"/question/{sid}/1"
+        revisit = server_mod.question(None, sid, 0, conn)
+        assert revisit.headers["location"] == f"/question/{sid}/1"
 
         # ...and the feedback URL is a plain GET, so it needs the same guard
         direct = server_mod.feedback(None, sid, 0, conn=conn)
@@ -1067,3 +1069,40 @@ def test_estimate_matches_picker_and_trend_rounds_only_after_comparison(db):
     assert effort_estimate(conn, "hard_mixed", 27)["minutes"] == 32
     prior = [{"correct": 0, "n": 2}, {"correct": 1, "n": 3}]
     assert _comparison(100 / 6, prior)["delta"] == 0
+
+
+def test_pace_uses_saved_answer_times_across_feedback_and_refresh(live):
+    with db_context(live) as conn:
+        session = create_session(conn, "error_clinic", count=2, seed="pace")
+        sid = session["plan"]["session_id"]
+        first, second = session["questions"]
+        submit_answer(conn, sid, first["id"], "B", 3, 60000)
+        feedback = server_mod.feedback(None, sid, 0, conn).body.decode()
+        assert "This question 1:00" in feedback and "0:11 ahead" in feedback
+        assert 'id="answer-time"' not in feedback
+        revisit = server_mod.question(None, sid, 0, conn)
+        assert revisit.headers["location"] == f"/question/{sid}/1"
+        submit_answer(conn, sid, first["id"], "B", 3, 500000)
+        for _ in range(2):
+            question = server_mod.question(None, sid, 1, conn).body.decode()
+            assert 'data-total="60000"' in question and 'data-target="142222"' in question
+        submit_answer(conn, sid, second["id"], "B", 3, 100000)
+        results = server_mod.results(None, sid, conn).body.decode()
+        assert "Active total 2:40" in results and "1:20 per timed question" in results
+        assert "0:17 behind" in results
+
+
+def test_missing_durations_are_never_fast_answers(live):
+    with db_context(live) as conn:
+        session = create_session(conn, "error_clinic", count=3, seed="partial")
+        sid = session["plan"]["session_id"]
+        for i, ms in enumerate([0, -1, 90000]):
+            submit_answer(conn, sid, session["questions"][i]["id"], "A", 2, ms)
+            if not i:
+                feedback = server_mod.feedback(None, sid, i, conn).body.decode()
+                assert "This question unavailable" in feedback and "Pace unavailable" in feedback
+                revisit = server_mod.question(None, sid, i, conn)
+                assert revisit.headers["location"] == f"/question/{sid}/1"
+        results = server_mod.results(None, sid, conn).body.decode()
+        assert "1 of 3 timed" in results and "1:30 per timed question" in results
+        assert "0:18 behind" in results

@@ -14,7 +14,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
-from . import config, daily, family, mock_exam
+from . import config, daily, family, mock_exam, pacing
 from . import reports as reports_mod
 from .analytics import (
     corpus_summary,
@@ -70,6 +70,8 @@ def _context(request):
 templates = Jinja2Templates(
     directory=str(config.REPO_ROOT / "satprep" / "templates"), context_processors=[_context]
 )
+templates.env.filters["clock_text"] = pacing.clock_text
+templates.env.filters["pace_text"] = pacing.pace_text
 templates.env.filters["basename"] = lambda p: str(p).rsplit("/", 1)[-1]
 
 
@@ -270,11 +272,15 @@ def question(request: Request, sid: str, idx: int, conn=Conn):
         return RedirectResponse("/start", status_code=303)
     if request and hasattr(request.state, "workspace"):
         _require_practice_item(request.state.workspace, q)
+    timing = pacing.drill_times(conn, sid, state, q.id)
+    if timing and timing["answered"]:
+        return RedirectResponse(_next_url(sid, state), status_code=303)
     return templates.TemplateResponse(
         request,
         "question.html",
         {
             "q": q,
+            "timing": timing,
             "state": state,
             "untimed": state.mode in ("introduction", "foundation"),
             "sid": sid,
@@ -351,6 +357,7 @@ def feedback(request: Request, sid: str, idx: int, conn=Conn):
         {
             "foundation": state.mode == "foundation",
             "fb": payload,
+            "timing": pacing.drill_times(conn, sid, state, state.ids[idx]),
             "sid": sid,
             "idx": idx,
             "total": len(state.ids),
@@ -411,6 +418,7 @@ def results(request: Request, sid: str, conn=Conn):
         "results.html",
         {
             "summary": summary,
+            "timing": pacing.drill_times(conn, sid, state),
             "sid": sid,
             "comparison": comparison,
             "suggestion": foundation.recommendation(conn, _practice_images(request))

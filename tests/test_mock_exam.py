@@ -97,6 +97,8 @@ def test_server_deadline_is_inclusive(exam, monkeypatch, arrival):
     assert "Time expired" in html and "1 of 27 correct" in html
     assert "Hidden reasoning" in html
     assert "mock-answer" not in html
+    assert "Exam clock 32:00 of 32:00" in BeautifulSoup(html, "html.parser").get_text()
+    assert "Active time unavailable" in html
 
 
 def test_short_inventory_never_borrows_ineligible_items(exam):
@@ -253,3 +255,28 @@ def test_similar_question_requires_submission_and_keeps_mock_score(exam, older_e
     )
     assert "0 of 27 correct" in browser.visit(result)
     assert "No fresh question" in browser.visit(url)
+
+
+def test_mock_wall_time_freezes_at_submission_and_active_visits_accumulate(exam, monkeypatch):
+    browser, base, learner = exam
+    now = "2026-01-01T10:00:00+00:00"
+    monkeypatch.setattr(clock, "now_local", lambda: datetime.fromisoformat(now))
+    url = browser.visit(base + "/mock/begin", 303, start="yes")
+    module = url.rsplit("/", 1)[0]
+    with db_context(learner.db_path) as conn:
+        conn.execute("ALTER TABLE mock_exams DROP COLUMN wall_ms")
+    now = "2026-01-01T10:01:00+00:00"
+    browser.visit(url, 303, revision=0, target=0, letter="A", elapsed_ms=45000)
+    assert "0:11 ahead" in browser.visit(url)
+    now = "2026-01-01T10:02:00+00:00"
+    browser.visit(url, 303, revision=1, target=27, letter="C", elapsed_ms=15000)
+    result = browser.visit(module + "/submit", 303, confirm=True, revision=2)
+    now = "2026-01-01T11:20:00+00:00"
+    text = BeautifulSoup(browser.visit(result), "html.parser").get_text()
+    assert "Exam clock 2:00 of 32:00" in text and "0:48 behind" in text
+    assert "2:00 per answered question" in text and "Active total 1:00" in text
+    assert "Active time on this question 1:00" in browser.visit(url)
+    with db_context(learner.db_path) as conn:
+        conn.execute("ALTER TABLE mock_exams DROP COLUMN wall_ms")
+    old = BeautifulSoup(browser.visit(result), "html.parser").get_text()
+    assert "Exam clock unavailable" in old and "Pace unavailable" in old
