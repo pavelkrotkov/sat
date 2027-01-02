@@ -19,7 +19,9 @@ from . import reports as reports_mod
 from .analytics import (
     corpus_summary,
     domain_evidence,
+    effort_estimate,
     full_dashboard,
+    practice_trends,
     recent_session_scores,
     session_comparison,
 )
@@ -27,6 +29,7 @@ from .config import REASONING_TAGS
 from .corpus.questions import load as load_question
 from .corpus.tags import all_tags_with_origin, set_manual, suppress
 from .db import db_context
+from .practice_inventory import similar, skill_name, start_similar
 from .training import foundation, onboarding
 from .training.introduction import PER_DOMAIN, plan_introduction
 from .training.progress import open_session, session_progress
@@ -99,14 +102,27 @@ def dashboard(request: Request, conn=Conn):
     if workspace and onboarding.can_start(conn, workspace):
         preview = plan_introduction(conn, workspace.root / "images")
         return templates.TemplateResponse(
-            request, "introduction.html", {"preview": preview, "required": PER_DOMAIN}
+            request,
+            "introduction.html",
+            {
+                "preview": preview,
+                "required": PER_DOMAIN,
+                "estimate": effort_estimate(conn, "introduction", len(preview.question_ids)),
+            },
         )
+    today = daily.recommendation(conn, workspace, _practice_images(request))
+    plan = today.get("plan")
     return templates.TemplateResponse(
         request,
         "dashboard.html",
         {
             "d": full_dashboard(conn),
-            **daily.recommendation(conn, workspace, _practice_images(request)),
+            **today,
+            "trends": list(practice_trends(conn))[:1],
+            "estimate": effort_estimate(conn, "foundation", len(plan.questions)) if plan else None,
+            "paused_estimates": {
+                sid: _remaining(conn, state) for sid, state in today.get("paused", {}).items()
+            },
         },
     )
 
@@ -230,6 +246,12 @@ def begin(
     return RedirectResponse(f"/question/{sid}/0", status_code=303)
 
 
+def _remaining(conn, state):
+    if state.next_index is None:
+        return None
+    return effort_estimate(conn, state.mode, len(state.ids) - state.saved)
+
+
 def _next_url(sid, progress):
     if progress.next_index is None:
         return f"/results/{sid}"
@@ -259,9 +281,12 @@ def question(request: Request, sid: str, idx: int, conn=Conn):
         {
             "q": q,
             "timing": timing,
+            "state": state,
+            "untimed": state.mode in ("introduction", "foundation"),
             "sid": sid,
             "idx": idx,
             "total": len(state.ids),
+            "estimate": _remaining(conn, state),
             "streak": current_streak(conn, sid) if state.immediate_feedback else None,
             # shared partial input (issue #47): plain dict, no template
             # comprehensions — Jinja expressions cannot build lists inline
@@ -336,6 +361,7 @@ def feedback(request: Request, sid: str, idx: int, conn=Conn):
             "sid": sid,
             "idx": idx,
             "total": len(state.ids),
+            "estimate": _remaining(conn, state),
             "is_last": state.next_index is None,
             "self_report_reasons": SELF_REPORT_REASONS,
             "next_url": _next_url(sid, state),
@@ -426,14 +452,35 @@ def review(request: Request, sid: str, conn=Conn):
     if not state.immediate_feedback and state.next_index is not None:
         return RedirectResponse(_next_url(sid, state), status_code=303)
     rows = review_payload(conn, sid)
+    for row in rows:
+        row["official_skill"] = skill_name(row["official_skill"])
+    skills = {r["official_skill"] for r in rows if not r["correct"]}
     return templates.TemplateResponse(
         request,
         "review.html",
         {
             "reviews": rows,
+            "available_skills": similar(conn, _context(request)["learner"], skills).keys(),
             "sid": sid,
         },
     )
+
+
+@practice.post("/review/{sid}/{qid}/similar")
+def practice_miss(request: Request, sid: str, qid: int, conn=Conn):
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        state = session_progress(conn, sid)
+        if not state or (not state.immediate_feedback and state.next_index is not None):
+            raise HTTPException(404)
+        row = conn.execute(
+            """SELECT q.official_skill FROM attempts a JOIN questions q ON q.id=a.question_id
+               WHERE a.session_id=? AND a.question_id=? AND a.correct=0""",
+            (sid, qid),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404)
+        return start_similar(conn, _context(request)["learner"], row[0] or "")
 
 
 @practice.get("/progress", response_class=HTMLResponse)
@@ -455,6 +502,7 @@ def progress(request: Request, conn=Conn):
         "progress.html",
         {
             "d": d,
+            "trends": list(practice_trends(conn)),
         },
     )
 

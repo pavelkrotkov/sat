@@ -95,8 +95,10 @@ def practice_plan(conn, workspace, sid, evidence):
     return {"domains": evidence, "focus": focus, "questions": selected}
 
 
-def start_practice(conn, questions, *, daily=False):
+def start_practice(conn, questions, *, daily=False, follow_up=False):
     items = [{"question_id": q.id} for q in questions]
+    if follow_up:
+        items[0]["follow_up"] = True
     if daily:
         items[0]["daily"] = True
     return _save_plan(conn, opaque_id(), "foundation" if daily else "targeted_drill", items)

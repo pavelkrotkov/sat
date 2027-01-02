@@ -11,9 +11,10 @@
   <a href="{{ prefix }}/">Pause and return home</a>
   {% endif %}
 </p>
-{% if not timing %}
-<p class="muted">{{ idx }} of {{ total }} answers saved. If you pause now, you’ll resume at question {{ idx + 1 }}.</p>
-{% else %}
+{% include '_effort.html' %}
+{% if untimed and estimate %}
+<p class="muted">{{ state.saved }} of {{ total }} answers saved. If you pause now, you’ll resume at question {{ state.next_index + 1 }}.</p>
+{% elif timing %}
 {% include "_timer.html" %}
 {% endif %}
 <form method="post" action="{{ prefix }}/answer/{{ sid }}/{{ idx }}" id="answer-form">

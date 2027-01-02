@@ -52,6 +52,12 @@
   {% if r.why_key_works %}<details><summary>why the key works <span class="muted">(excerpt)</span></summary><p>{{ r.why_key_works }}</p></details>{% endif %}
   {% endif %}
   {% if r.lesson %}<p class="lesson"><label>rule:</label> {{ r.lesson }}</p>{% endif %}
+  {% if not r.correct %}
+    {% set skill = r.official_skill %}
+    {% set available = skill in available_skills %}
+    {% set action = prefix ~ '/review/' ~ sid ~ '/' ~ r.question_id ~ '/similar' %}
+    {% include '_similar.html' %}
+  {% endif %}
 </article>
 {% endfor %}
 <a href="{{ prefix }}/results/{{ sid }}">Back to results</a>

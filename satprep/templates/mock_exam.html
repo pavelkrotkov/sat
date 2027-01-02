@@ -31,6 +31,10 @@
 {% include '_question_context.html' %}
 <h3>Explanation</h3>
 <p>{{ rationale or 'No explanation stored for this question.' }}</p>
+{% if ctx.chosen_letter != ctx.key_letter %}
+{% set action = base ~ '/' ~ idx ~ '/similar' %}
+{% include '_similar.html' %}
+{% endif %}
 <a class="btn" href="{{ base }}/{{ idx + 1 }}">{{ 'Next question' if idx + 1 < total else 'Results' }}</a>
 {% else %}
 {% include "_timer.html" %}

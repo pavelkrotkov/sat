@@ -721,6 +721,7 @@ def test_overview_distinguishes_unavailable_empty_and_untimed(parent, monkeypatc
 def _progress_data(profile, improved):
     with db_context(profile.db_path) as db:
         qid = add_question(db, pool="fresh_training")
+        second = add_question(db, pool="fresh_training", passage="Second")
         db.execute("UPDATE questions SET official_domain=?", (f"Domain {profile.nickname}",))
         for sid, mode, result in [
             ("before", "fresh_benchmark", not improved),
@@ -734,6 +735,11 @@ def _progress_data(profile, improved):
                 (sid, mode),
             )
             add_attempt(db, qid, result, mode=mode, session_id=sid)
+            if mode != "introduction":
+                db.execute(
+                    "UPDATE sessions SET plan_json=json_array(?, ?) WHERE id=?", (qid, second, sid)
+                )
+                add_attempt(db, second, result, mode=mode, session_id=sid)
         db.execute("""INSERT INTO report_runs(status,started_at,completed_at,
                       after_attempt_id,through_attempt_id,report_name)
                       VALUES ('completed','2026-03-01','2026-03-01',0,4,'same.html')""")
@@ -769,11 +775,11 @@ def test_parent_detail_and_report_scope(parent):
         trend = trends.find("th", string="Fresh benchmark").parent
         latest, prior = [cell.text for cell in trend.select("td")]
         if profile.nickname == "One":
-            assert latest == "1/1 (100.0%)" and prior == "0.0% (1 session, 1 answer)"
-            assert "2/3" in page.text
+            assert latest == "2/2 (100.0%)" and prior == "0.0% (1 session, 2 answers)"
+            assert "4/6" in page.text
         else:
-            assert latest == "0/1 (0.0%)" and prior == "100.0% (1 session, 1 answer)"
-            assert "1/3" in page.text
+            assert latest == "0/2 (0.0%)" and prior == "100.0% (1 session, 2 answers)"
+            assert "2/6" in page.text
         report = path + "/reports/same.html"
         assert page.find("a", href=report)
         assert browser.visit(report) == profile.nickname
