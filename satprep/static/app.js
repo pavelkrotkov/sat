@@ -31,11 +31,14 @@
     var timer = document.getElementById("timer");
     var total = document.getElementById("active-total");
     var pace = document.getElementById("pace");
-    // Keep only this tab's unsaved visit. Saved answers come from the server.
+    // A retry has the same revision. A successful mock save advances it.
+    var revision = elapsed.form.elements.namedItem("revision");
+    var version = revision ? revision.value : "drill";
     var key = "answer:" + location.pathname;
     var saved = 0;
     try {
-      saved = Number(sessionStorage.getItem(key)) || 0;
+      var prior = (sessionStorage.getItem(key) || "").split(":");
+      if (prior[0] === version) saved = Number(prior[1]) || 0;
     } catch (_) { /* Storage may be disabled. */ }
     var started = document.hidden ? null : performance.now();
     function active() {
@@ -52,7 +55,7 @@
       saved = active();
       started = null;
       try {
-        sessionStorage.setItem(key, String(saved));
+        sessionStorage.setItem(key, version + ":" + saved);
       } catch (_) { /* Timing still works until a reload. */ }
     }
     function resume() {
@@ -64,12 +67,14 @@
       else resume();
     });
     window.addEventListener("pagehide", pause);
-    window.addEventListener("pageshow", resume);
+    window.addEventListener("pageshow", function (event) {
+      // A cached form may have been accepted since this page was rendered.
+      if (event.persisted && elapsed.value !== "0") location.reload();
+      else resume();
+    });
     elapsed.form.addEventListener("submit", function () {
-      elapsed.value = String(active());
-      saved = 0;
-      started = null;
       pause();
+      elapsed.value = String(saved);
     });
     panel.hidden = false;
     tick();

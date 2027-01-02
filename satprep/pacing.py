@@ -53,4 +53,4 @@ def drill_times(conn, sid, state, qid=None):
     times = dict(
         conn.execute("SELECT question_id, time_ms FROM attempts WHERE session_id=?", (sid,))
     )
-    return answer_times(list(times.values()), times.get(qid))
+    return {**answer_times(list(times.values()), times.get(qid)), "answered": qid in times}

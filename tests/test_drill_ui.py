@@ -768,6 +768,8 @@ def test_a_benchmark_never_shows_feedback_between_questions(live):
             conn=conn,
         )
         assert response.headers["location"] == f"/question/{sid}/1"
+        revisit = server_mod.question(None, sid, 0, conn)
+        assert revisit.headers["location"] == f"/question/{sid}/1"
 
         # ...and the feedback URL is a plain GET, so it needs the same guard
         direct = server_mod.feedback(None, sid, 0, conn=conn)
@@ -1016,6 +1018,8 @@ def test_pace_uses_saved_answer_times_across_feedback_and_refresh(live):
         feedback = server_mod.feedback(None, sid, 0, conn).body.decode()
         assert "This question 1:00" in feedback and "0:11 ahead" in feedback
         assert 'id="answer-time"' not in feedback
+        revisit = server_mod.question(None, sid, 0, conn)
+        assert revisit.headers["location"] == f"/question/{sid}/1"
         submit_answer(conn, sid, first["id"], "B", 3, 500000)
         for _ in range(2):
             question = server_mod.question(None, sid, 1, conn).body.decode()
@@ -1035,6 +1039,8 @@ def test_missing_durations_are_never_fast_answers(live):
             if not i:
                 feedback = server_mod.feedback(None, sid, i, conn).body.decode()
                 assert "This question unavailable" in feedback and "Pace unavailable" in feedback
+                revisit = server_mod.question(None, sid, i, conn)
+                assert revisit.headers["location"] == f"/question/{sid}/1"
         results = server_mod.results(None, sid, conn).body.decode()
         assert "1 of 3 timed" in results and "1:30 per timed question" in results
         assert "0:18 behind" in results

@@ -250,12 +250,15 @@ def question(request: Request, sid: str, idx: int, conn=Conn):
         return RedirectResponse("/start", status_code=303)
     if request and hasattr(request.state, "workspace"):
         _require_practice_item(request.state.workspace, q)
+    timing = pacing.drill_times(conn, sid, state, q.id)
+    if timing and timing["answered"]:
+        return RedirectResponse(_next_url(sid, state), status_code=303)
     return templates.TemplateResponse(
         request,
         "question.html",
         {
             "q": q,
-            "timing": pacing.drill_times(conn, sid, state),
+            "timing": timing,
             "sid": sid,
             "idx": idx,
             "total": len(state.ids),
