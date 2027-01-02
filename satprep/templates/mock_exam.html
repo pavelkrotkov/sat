@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Reading and Writing mock exam · satprep{% endblock %}
 {% block content %}
+{% set mock = true %}
 {% set total = items|length %}
 {% set base = prefix ~ '/mock/' ~ sid %}
 <h1>Reading and Writing mock exam</h1>
@@ -8,13 +9,24 @@
 <h2>{{ 'Time expired' if expired else 'Submitted' }} · {{ score }} of {{ total }} correct</h2>
 <p>{{ total - answered }} unanswered. Each blank counts as a miss.</p>
 {% else %}
-<p class="drill-meta"><strong>Time left <span id="mock-clock" data-remaining-ms="{{ remaining_ms }}" data-results="{{ base }}/{{ total }}">{{ '%d:%02d'|format(seconds // 60, seconds % 60) }}</span></strong>
+<p class="drill-meta"><strong>Time left <span id="mock-clock" data-duration="{{ timing.module_ms }}" data-target="{{ wall_target }}" data-remaining-ms="{{ remaining_ms }}" data-results="{{ base }}/{{ total }}">{{ '%d:%02d'|format(seconds // 60, seconds % 60) }}</span></strong>
 <span>{{ answered }} of {{ total }} answered</span></p>
 <noscript>The timer updates when you change pages. The deadline still applies.</noscript>
+{% endif %}
+<p class="muted">
+  Exam clock <span id="wall-time">{{ wall_ms|clock_text }}</span> of {{ timing.module_ms|clock_text }}
+  {% if answered and wall_ms is not none %}
+  · <span id="wall-pace">{{ wall_ms|pace_text(answered) }}</span> for {{ answered }} of {{ total }} answered
+  {% if done %}· {{ (wall_ms // answered)|clock_text }} per answered question{% endif %}
+  {% else %}· Pace unavailable{% endif %}
+</p>
+{% if done or idx == total %}
+{% include "_timing_summary.html" %}
 {% endif %}
 {% if idx < total %}
 <h2>Question {{ idx + 1 }} of {{ total }}{% if items[idx].flag %} · Flagged{% endif %}</h2>
 {% if done %}
+<p class="muted">Active time on this question {{ timing.current|clock_text }}</p>
 <p>{{ 'Unanswered' if not ctx.chosen_letter else ('Correct' if ctx.chosen_letter == ctx.key_letter else 'Incorrect') }} · Correct answer <b>{{ ctx.key_letter }}</b></p>
 {% include '_answer_explanation.html' %}
 {% if ctx.chosen_letter != ctx.key_letter %}
@@ -23,8 +35,10 @@
 {% endif %}
 <a class="btn" href="{{ base }}/{{ idx + 1 }}">{{ 'Next question' if idx + 1 < total else 'Results' }}</a>
 {% else %}
+{% include "_timer.html" %}
 <form id="mock-answer" method="post" action="{{ base }}/{{ idx }}">
 <input type="hidden" name="revision" value="{{ items[idx].revision }}">
+<input type="hidden" name="elapsed_ms" id="elapsed_ms" value="0">
 <label><input type="checkbox" name="flag" value="true" {% if items[idx].flag %}checked{% endif %}> Flag for review</label>
 {% include '_question_context.html' %}
 <label><input type="radio" name="letter" value=""> Leave blank</label>

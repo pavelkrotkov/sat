@@ -1,0 +1,11 @@
+<p class="muted">
+  {% if fb %}This question {{ timing.current|clock_text }} · {% endif %}
+  {% if timing.count %}
+  Active total {{ timing.total|clock_text }} · {{ timing.average|clock_text }} per timed question
+  {% if not mock %}· {{ timing.total|pace_text(timing.count) }} (target {{ timing.module_ms|clock_text }} per {{ timing.size }} questions){% endif %}
+  {% if mock %}· Saved visits only{% endif %}
+  {% if timing.count < timing.saved %}· {{ timing.count }} of {{ timing.saved }} timed{% endif %}
+  {% else %}
+  Active time unavailable{% if not mock %} · Pace unavailable{% endif %}
+  {% endif %}
+</p>

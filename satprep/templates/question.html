@@ -7,19 +7,19 @@
 <p class="drill-meta">
   <span>Question {{ idx + 1 }} of {{ total }}</span>
   {% if streak %}<span class="streak">{{ streak }} in a row</span>{% endif %}
-  {% if untimed %}
+  {% if not timing %}
   <a href="{{ prefix }}/">Pause and return home</a>
-  {% else %}
-  <span>Time on this question <span class="timer" id="timer">0:00</span></span>
   {% endif %}
 </p>
 {% include '_effort.html' %}
 {% if untimed and estimate %}
 <p class="muted">{{ state.saved }} of {{ total }} answers saved. If you pause now, you’ll resume at question {{ state.next_index + 1 }}.</p>
+{% elif timing %}
+{% include "_timer.html" %}
 {% endif %}
 <form method="post" action="{{ prefix }}/answer/{{ sid }}/{{ idx }}" id="answer-form">
   <input type="hidden" name="question_id" value="{{ q.id }}">
-  {% if not untimed %}<input type="hidden" name="elapsed_ms" id="elapsed_ms" value="0">{% endif %}
+  {% if timing %}<input type="hidden" name="elapsed_ms" id="elapsed_ms" value="0">{% endif %}
   {% include '_question_context.html' %}
   {# Each confidence control is itself the submit button: a submit button
      carries its own name/value, so this is two taps and no scroll to a

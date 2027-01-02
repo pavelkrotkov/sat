@@ -1,0 +1,9 @@
+<p class="drill-meta" id="answer-time" hidden data-total="{{ timing.total }}" data-current="{{ timing.current or 0 }}" data-target="{{ timing.target }}">
+  <span>This question <span class="timer" id="timer"></span></span>
+  <span>Active total <span class="timer" id="active-total"></span></span>
+  {% if not mock %}
+  <span>Target through this question {{ timing.target|clock_text }} · <strong id="pace"></strong></span>
+  {% endif %}
+</p>
+{% if timing.count < timing.saved %}<p class="muted">Active time includes only measured visits.</p>{% endif %}
+<noscript>Active answer timing requires JavaScript.</noscript>
