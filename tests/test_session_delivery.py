@@ -155,7 +155,7 @@ def test_follow_up_requires_reviewable_miss_and_fresh_same_skill_item(benchmark)
     with pytest.raises(HTTPException) as stale:
         server.practice_miss(None, sid, miss, conn)
     assert stale.value.status_code == 409
-    conn.rollback()
+    assert not conn.in_transaction
     server.answer(None, drill, 0, new, "A", 3, 100, conn)
     original = sessions.complete_session(conn, sid)
     assert (original["correct"], original["total"]) == (1, 2)

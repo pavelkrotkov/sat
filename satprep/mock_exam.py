@@ -179,13 +179,14 @@ def _review_skill(conn, item):
 
 @router.post("/{sid}/{idx}/similar")
 def practice_miss(request: Request, sid: str, idx: int, conn=Conn):
-    exam = _exam(conn, sid)
-    if exam["score"] is None or not 0 <= idx < len(exam["items"]):
-        raise HTTPException(404)
-    item = exam["items"][idx]
-    if item["letter"] == item["key"]:
-        raise HTTPException(404)
-    return start_similar(conn, request.state.workspace, _review_skill(conn, item))
+    with conn:
+        exam = _exam(conn, sid)
+        if exam["score"] is None or not 0 <= idx < len(exam["items"]):
+            raise HTTPException(404)
+        item = exam["items"][idx]
+        if item["letter"] == item["key"]:
+            raise HTTPException(404)
+        return start_similar(conn, request.state.workspace, _review_skill(conn, item))
 
 
 @router.get("/{sid}/{idx}")

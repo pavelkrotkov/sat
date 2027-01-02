@@ -434,18 +434,19 @@ def review(request: Request, sid: str, conn=Conn):
 
 @practice.post("/review/{sid}/{qid}/similar")
 def practice_miss(request: Request, sid: str, qid: int, conn=Conn):
-    conn.execute("BEGIN IMMEDIATE")
-    state = session_progress(conn, sid)
-    if not state or (not state.immediate_feedback and state.next_index is not None):
-        raise HTTPException(404)
-    row = conn.execute(
-        """SELECT q.official_skill FROM attempts a JOIN questions q ON q.id=a.question_id
-           WHERE a.session_id=? AND a.question_id=? AND a.correct=0""",
-        (sid, qid),
-    ).fetchone()
-    if not row:
-        raise HTTPException(404)
-    return start_similar(conn, _context(request)["learner"], row[0] or "")
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        state = session_progress(conn, sid)
+        if not state or (not state.immediate_feedback and state.next_index is not None):
+            raise HTTPException(404)
+        row = conn.execute(
+            """SELECT q.official_skill FROM attempts a JOIN questions q ON q.id=a.question_id
+               WHERE a.session_id=? AND a.question_id=? AND a.correct=0""",
+            (sid, qid),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404)
+        return start_similar(conn, _context(request)["learner"], row[0] or "")
 
 
 @practice.get("/progress", response_class=HTMLResponse)

@@ -34,7 +34,7 @@ def eligible(conn, workspace):
 
 
 def similar(conn, workspace, skills):
-    pending = {skill for skill in skills if skill.strip()}
+    pending = {skill for skill in skills if skill and skill.strip()}
     matches = {}
     if not pending:
         return matches
@@ -53,5 +53,4 @@ def start_similar(conn, workspace, skill):
     if not question:
         raise HTTPException(409, "No fresh question is available for this skill.")
     sid = onboarding.start_practice(conn, [question])
-    conn.commit()
     return RedirectResponse(f"/question/{sid}/0", 303)
