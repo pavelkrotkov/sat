@@ -269,9 +269,7 @@ def _qbank_rows_from_file(path: Path) -> list[dict]:
                         _field(item, "correct", "correctanswer", "answerkey", "answer", default="")
                     ),
                     "domain": str(_field(item, "domain", "contentdomain", default="")),
-                    "skill": str(
-                        _field(item, "skill", "skillknowledge", "testingpoint", default="")
-                    ),
+                    "skill": str(_field(item, "skill", "skillknowledge", "testingpoint") or ""),
                     "difficulty": str(
                         _field(item, "difficulty", "level", "hardness", default="")
                     ).lower(),

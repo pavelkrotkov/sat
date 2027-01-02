@@ -12,7 +12,7 @@ from fastapi.responses import RedirectResponse
 from . import clock, family
 from .corpus.questions import load_many
 from .ids import opaque_id
-from .practice_inventory import eligible, similar, start_similar
+from .practice_inventory import eligible, similar, skill_name, start_similar
 from .training.inventory import has_mocks
 
 SIZE = 27
@@ -215,7 +215,7 @@ def page(request: Request, sid: str, idx: int, conn=Conn):
         if done:
             context["rationale"] = item["rationale"]
             if item["letter"] != item["key"]:
-                skill = _review_skill(conn, item)
+                skill = skill_name(_review_skill(conn, item))
                 context["skill"] = skill
                 context["available"] = bool(similar(conn, request.state.workspace, [skill]))
     return request.app.state.templates.TemplateResponse(request, "mock_exam.html", context)

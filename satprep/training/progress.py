@@ -23,22 +23,18 @@ def open_session(conn, mode):
     return row[0] if row else None
 
 
-def open_question_ids(conn, *, untimed_only=False):
+def open_question_ids(conn, *, reserved_for=None):
     rows = conn.execute(
         """
         SELECT DISTINCT json_extract(item.value, '$.question_id')
         FROM sessions s, json_each(s.plan_json) item
-        WHERE s.status='open' AND (NOT ? OR s.mode IN ('foundation','introduction'))
+        WHERE s.status='open' AND (? IS NULL OR s.mode='introduction'
+            OR (s.mode='foundation' AND ?='timed')
+            OR json_extract(item.value, '$.follow_up') = 1)
     """,
-        (untimed_only,),
+        (reserved_for, reserved_for),
     )
     return {row[0] for row in rows}
-
-
-def reserved_intro_ids(conn):
-    sid = open_session(conn, "introduction")
-    intro = session_progress(conn, sid) if sid else None
-    return set(intro.ids) if intro else set()
 
 
 def session_progress(conn, session_id: str) -> SessionProgress | None:

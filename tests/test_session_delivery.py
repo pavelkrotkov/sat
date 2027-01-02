@@ -10,7 +10,7 @@ from fastapi import HTTPException
 
 from satprep import cli, server
 from satprep.db import db_context
-from satprep.training import progress, sessions
+from satprep.training import foundation, progress, sampler, sessions
 
 
 @pytest.fixture
@@ -123,7 +123,7 @@ def test_resume_last_first_and_finish_once(db, monkeypatch, reason):
     refresh.assert_called_once()
 
 
-def test_follow_up_requires_reviewable_miss_and_fresh_same_skill_item(benchmark):
+def test_follow_up_requires_reviewable_miss_and_fresh_same_skill_item(benchmark, tmp_path):
     conn, _ = benchmark
     conn.execute("UPDATE questions SET official_skill='Transitions'")
     session = sessions.create_session(conn, "fresh_benchmark", count=2)
@@ -151,6 +151,10 @@ def test_follow_up_requires_reviewable_miss_and_fresh_same_skill_item(benchmark)
     conn.rollback()
     drill = server.practice_miss(None, sid, miss, conn).headers["location"].split("/")[2]
     assert progress.session_progress(conn, drill).ids == [new]
+    assert new not in foundation.plan_foundation(conn, tmp_path)
+    plan = sampler.select_drill(conn, "targeted_drill", count=10)
+    assert new not in {item["question_id"] for item in plan["items"]}
+    conn.commit()
     assert b"No fresh question" in server.review(None, sid, conn).body
     with pytest.raises(HTTPException) as stale:
         server.practice_miss(None, sid, miss, conn)
@@ -160,3 +164,17 @@ def test_follow_up_requires_reviewable_miss_and_fresh_same_skill_item(benchmark)
     original = sessions.complete_session(conn, sid)
     assert (original["correct"], original["total"]) == (1, 2)
     assert b"No fresh question" in server.review(None, sid, conn).body
+
+
+def test_old_null_skill_cannot_match_another_missing_skill(benchmark):
+    conn, _ = benchmark
+    conn.execute("UPDATE questions SET official_skill='None'")
+    session = sessions.create_session(conn, "fresh_benchmark", count=1)
+    sid = session["plan"]["session_id"]
+    qid = session["questions"][0]["id"]
+    add_question(conn, pool="fresh_training", passage="Unrelated", skill="None")
+    server.answer(None, sid, 0, qid, "A", 3, 100, conn)
+    assert b"no recorded skill" in server.review(None, sid, conn).body
+    with pytest.raises(HTTPException) as blocked:
+        server.practice_miss(None, sid, qid, conn)
+    assert blocked.value.status_code == 409
