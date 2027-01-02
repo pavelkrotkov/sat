@@ -17,6 +17,10 @@
 {% if done %}
 <p>{{ 'Unanswered' if not ctx.chosen_letter else ('Correct' if ctx.chosen_letter == ctx.key_letter else 'Incorrect') }} · Correct answer <b>{{ ctx.key_letter }}</b></p>
 {% include '_answer_explanation.html' %}
+{% if ctx.chosen_letter != ctx.key_letter %}
+{% set action = base ~ '/' ~ idx ~ '/similar' %}
+{% include '_similar.html' %}
+{% endif %}
 <a class="btn" href="{{ base }}/{{ idx + 1 }}">{{ 'Next question' if idx + 1 < total else 'Results' }}</a>
 {% else %}
 <form id="mock-answer" method="post" action="{{ base }}/{{ idx }}">

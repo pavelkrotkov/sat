@@ -35,7 +35,7 @@ def _load_candidates(conn, include_pools: tuple[str, ...]) -> list[Candidate]:
     ):
         hist_map[r["question_id"]] = r["c"]
     out = []
-    reserved = open_question_ids(conn, untimed_only=True) | reserved_mock_ids(conn)
+    reserved = open_question_ids(conn, reserved_for="timed") | reserved_mock_ids(conn)
     for question in questions:
         if question.id in reserved:
             continue

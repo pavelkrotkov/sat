@@ -5,6 +5,7 @@
 {% for sid, state in (paused or {}).items() %}
   <h2>{{ 'Untimed introduction' if state.mode == 'introduction' else 'Untimed foundation practice' }}</h2>
   <p>{{ state.saved }} of {{ state.ids|length }} answers saved. Resume at question {{ state.next_index + 1 }}.</p>
+  {% with estimate=paused_estimates[sid], untimed=true %}{% include '_effort.html' %}{% endwith %}
   <a class="btn" href="{{ prefix }}/results/{{ sid }}">{{ 'Resume' if state.mode == 'introduction' else 'Resume foundation practice' }}</a>
 {% else %}
   {% if completed %}
@@ -13,7 +14,7 @@
   {% elif plan and plan.questions %}
     {% set count = plan.questions|length %}
     <h2>Today’s practice · {{ plan.focus|replace('_', ' ') }}</h2>
-    <p class="lede">{{ count }} question{{ 's' if count != 1 }} · about {{ count * 2 }} minutes · untimed</p>
+    <p class="lede">{{ count }} question{{ 's' if count != 1 }} · about {{ estimate.minutes }} minutes · untimed (default estimate)</p>
     <p>{{ plan.reason }}</p>
     <form method="post" action="{{ prefix }}/daily">
       <button class="btn" name="action" value="start">Start today’s practice</button>
@@ -29,6 +30,7 @@
 </div>
 </section>
 
+{% include '_trends.html' %}
 {% if d.recent_sessions %}
 <section>
   <h2>Recent sessions</h2>

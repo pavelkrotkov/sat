@@ -10,7 +10,7 @@ from ..config import OFFICIAL_DOMAINS
 from ..ids import opaque_id
 from .composition import pools_for
 from .inventory import graded_mock_ids, usable_questions
-from .progress import open_session, reserved_intro_ids
+from .progress import open_question_ids, open_session
 from .sampler import persist_session
 from .spacing import is_due
 
@@ -45,7 +45,7 @@ def _progression(conn):
 
 
 def available(conn, images: Path):
-    reserved = reserved_intro_ids(conn)
+    reserved = open_question_ids(conn, reserved_for="foundation")
     for q in usable_questions(conn, images, pools_for("targeted_drill")):
         if q.id not in reserved and not q.seen_benchmark:
             yield q

@@ -6,10 +6,13 @@ numbers for the dashboard and never computes a second opinion.
 """
 
 from datetime import UTC, datetime, timedelta
+from math import ceil
+from statistics import median
 
 from . import config
 from .corpus.tags import tags_by_question
 from .training.attempt_evidence import diagnosed_attempts
+from .training.composition import MODE_COMPOSITIONS
 from .training.weakness import cached_profile, ensure_current, risk_scores
 
 
@@ -214,7 +217,12 @@ def corpus_summary(conn) -> dict:
 
 
 def recent_session_scores(
-    conn, limit: int | None = 10, exclude: str | None = None, before: tuple[str, int] | None = None
+    conn,
+    limit: int | None = 10,
+    exclude: str | None = None,
+    before: tuple[str, int] | None = None,
+    *,
+    comparable=False,
 ) -> list[dict]:
     """Completed in-app sessions, most recently finished first, as accuracy.
 
@@ -253,11 +261,12 @@ def recent_session_scores(
              AND (? IS NULL OR s.id != ?)
            GROUP BY s.id
            HAVING n > 0
+              AND (NOT ? OR (n > 1 AND n = json_array_length(s.plan_json)))
               AND (? IS NULL
                    OR finished_at < ?
                    OR (finished_at = ? AND last_attempt_id < ?))
            ORDER BY finished_at DESC, last_attempt_id DESC"""
-    params: list = [exclude, exclude, before_at, before_at, before_at, before_row]
+    params: list = [exclude, exclude, comparable, before_at, before_at, before_at, before_row]
     if limit is not None:
         sql += " LIMIT ?"
         params.append(limit)
@@ -276,41 +285,65 @@ def recent_session_scores(
     ]
 
 
-def mean_accuracy(sessions):
-    return round(sum(s["accuracy"] for s in sessions) / len(sessions), 1) if sessions else None
+def _percent(score):
+    return 100 * score["correct"] / score["n"]
+
+
+def effort_estimate(conn, mode, remaining):
+    if not remaining:
+        return None
+    # Untimed modes never collect durations. A median limits the impact of pauses.
+    times = []
+    if mode in MODE_COMPOSITIONS:
+        times = [
+            row[0]
+            for row in conn.execute(
+                """SELECT a.time_ms FROM attempts a JOIN sessions s ON s.id=a.session_id
+                   WHERE s.mode=? AND a.mode=s.mode AND json_array_length(s.plan_json)>1
+                     AND a.time_ms BETWEEN 1000 AND 600000
+                   ORDER BY a.attempted_at DESC, a.id DESC LIMIT 20""",
+                (mode,),
+            )
+        ]
+    default = len(times) < 3
+    minutes = (32 / 27 if mode in MODE_COMPOSITIONS else 2) if default else median(times) / 60000
+    return {
+        "remaining": remaining,
+        "minutes": ceil(remaining * minutes),
+        "default": default,
+    }
+
+
+def practice_trends(conn, *, through=None):
+    """Only finished multi-question sets count. Older results keep their original baseline."""
+    groups = {}
+    for score in recent_session_scores(conn, limit=None, comparable=True):
+        if through is not None:
+            if score["id"] != through:
+                continue
+            through = None
+        groups.setdefault(score["mode"], []).append(score)
+    for sessions in groups.values():
+        latest = sessions[0]
+        yield {"latest": latest, **_comparison(_percent(latest), sessions[1:6])}
 
 
 def session_comparison(conn, session_id: str, summary: dict) -> dict:
-    """This session's accuracy against the recent ones that finished before it.
-
-    `delta` is None when there is no prior session to compare against, so the
-    first drill reads as a baseline rather than an improvement of zero — and
-    keeps reading that way when the page is opened again months later.
-    """
+    trend = next(practice_trends(conn, through=session_id), None)
+    if trend:
+        return trend
     total = summary.get("total") or 0
     accuracy = round(100 * summary.get("correct", 0) / total, 1) if total else None
-    anchor = conn.execute(
-        """SELECT MAX(a.attempted_at) AS finished_at, MAX(a.id) AS last_attempt_id
-           FROM attempts a
-           WHERE a.session_id = ? AND a.mode != 'historical'""",
-        (session_id,),
-    ).fetchone()
-    previous = recent_session_scores(
-        conn,
-        limit=5,
-        exclude=session_id,
-        before=(
-            (anchor["finished_at"], anchor["last_attempt_id"])
-            if anchor and anchor["finished_at"]
-            else None
-        ),
-    )
-    baseline = mean_accuracy(previous)
+    return {"excluded": True, **_comparison(accuracy, [])}
+
+
+def _comparison(accuracy, previous):
+    baseline = sum(map(_percent, previous)) / len(previous) if previous else None
     delta = round(accuracy - baseline, 1) if accuracy is not None and baseline is not None else None
-    best = max((p["accuracy"] for p in previous), default=None)
+    best = max(map(_percent, previous), default=None)
     return {
-        "accuracy": accuracy,
-        "baseline": baseline,
+        "accuracy": round(accuracy, 1) if accuracy is not None else None,
+        "baseline": round(baseline, 1) if baseline is not None else None,
         "delta": delta,
         "previous": previous,
         "is_personal_best": (accuracy is not None and best is not None and accuracy > best),

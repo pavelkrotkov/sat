@@ -13,8 +13,9 @@
   <span>Time on this question <span class="timer" id="timer">0:00</span></span>
   {% endif %}
 </p>
-{% if untimed %}
-<p class="muted">{{ idx }} of {{ total }} answers saved. If you pause now, you’ll resume at question {{ idx + 1 }}.</p>
+{% include '_effort.html' %}
+{% if untimed and estimate %}
+<p class="muted">{{ state.saved }} of {{ total }} answers saved. If you pause now, you’ll resume at question {{ state.next_index + 1 }}.</p>
 {% endif %}
 <form method="post" action="{{ prefix }}/answer/{{ sid }}/{{ idx }}" id="answer-form">
   <input type="hidden" name="question_id" value="{{ q.id }}">

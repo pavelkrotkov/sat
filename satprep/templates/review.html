@@ -22,6 +22,12 @@
   {% if r.reasoning_tags %}<p><label>reasoning tags:</label> {{ r.reasoning_tags|join(', ') }}</p>{% endif %}
   {% if r.trap_tags %}<p><label>trap:</label> {{ r.trap_tags|join(' + ') }}</p>{% endif %}
   {% endif %}
+  {% if not r.correct %}
+    {% set skill = r.official_skill %}
+    {% set available = skill in available_skills %}
+    {% set action = prefix ~ '/review/' ~ sid ~ '/' ~ r.question_id ~ '/similar' %}
+    {% include '_similar.html' %}
+  {% endif %}
 </article>
 {% endfor %}
 <a href="{{ prefix }}/results/{{ sid }}">Back to results</a>
