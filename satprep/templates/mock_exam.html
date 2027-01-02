@@ -28,9 +28,7 @@
 {% if done %}
 <p class="muted">Active time on this question {{ timing.current|clock_text }}</p>
 <p>{{ 'Unanswered' if not ctx.chosen_letter else ('Correct' if ctx.chosen_letter == ctx.key_letter else 'Incorrect') }} · Correct answer <b>{{ ctx.key_letter }}</b></p>
-{% include '_question_context.html' %}
-<h3>Explanation</h3>
-<p>{{ rationale or 'No explanation stored for this question.' }}</p>
+{% include '_answer_explanation.html' %}
 {% if ctx.chosen_letter != ctx.key_letter %}
 {% set action = base ~ '/' ~ idx ~ '/similar' %}
 {% include '_similar.html' %}

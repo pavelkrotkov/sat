@@ -15,6 +15,7 @@ from .ids import opaque_id
 from .pacing import DURATION, SIZE
 from .practice_inventory import eligible, similar, skill_name, start_similar
 from .training.inventory import has_mocks
+from .training.sessions import answer_explanation
 
 router = APIRouter(prefix="/mock")
 Conn = Depends(family.learner_conn)
@@ -238,7 +239,9 @@ def page(request: Request, sid: str, idx: int, conn=Conn):
             "key_letter": item.get("key", ""),
         }
         if done:
-            context["rationale"] = item["rationale"]
+            context["explanation"] = answer_explanation(
+                item["rationale"], item["key"], item["letter"]
+            )
             if item["letter"] != item["key"]:
                 skill = skill_name(_review_skill(conn, item))
                 context["skill"] = skill

@@ -74,6 +74,7 @@ body {
 
 nav {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--s-4);
   padding: var(--s-3) var(--s-5);
@@ -392,6 +393,7 @@ button[disabled], .btn[disabled] { opacity: .5; cursor: not-allowed; }
 }
 
 .key-line {
+  overflow-wrap: anywhere;
   background: var(--raised);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -414,6 +416,12 @@ button[disabled], .btn[disabled] { opacity: .5; cursor: not-allowed; }
   margin-bottom: var(--s-4);
   background: var(--raised);
   box-shadow: var(--shadow);
+}
+@media (max-width: 480px) {
+  nav { gap: 0 var(--s-2); padding-inline: var(--s-2); }
+  .choice-list .choice { flex-wrap: wrap; overflow-wrap: anywhere; }
+  .choice-list .text { flex: 1 1 75%; }
+  .review .question-context, .review { padding: var(--s-2); }
 }
 .pill {
   display: inline-block;

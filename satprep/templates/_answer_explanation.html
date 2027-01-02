@@ -1,0 +1,33 @@
+<div class="key-line">
+  {% if explanation.why_key_works %}
+    <span class="label">Key — {{ ctx.key_letter }} · Official explanation (excerpt)</span>
+    <p>{{ explanation.why_key_works }}</p>
+  {% else %}
+    <span class="label">Key — {{ ctx.key_letter }}</span>
+    {% for choice in ctx.choices if choice.letter == ctx.key_letter %}<p>{{ choice.text }}</p>{% endfor %}
+    {% if not explanation.rationale_paragraphs %}<p class="muted">There is no official rationale stored for this question.</p>{% endif %}
+  {% endif %}
+  {% if explanation.why_chosen_fails %}
+    <span class="label">Your answer — {{ ctx.chosen_letter }} · Official explanation (excerpt)</span>
+    <p>{{ explanation.why_chosen_fails }}</p>
+  {% endif %}
+  <p class="lesson"><strong>Practice tip (derived)</strong><br>
+    {% if explanation.lesson %}{{ explanation.lesson }}
+    {% elif ctx.chosen_letter and ctx.chosen_letter != ctx.key_letter %}Compare {{ ctx.chosen_letter }} with {{ ctx.key_letter }}. Which word changes the meaning or breaks the rule?
+    {% else %}Before reading the choices, identify the clue or rule that determines the answer.{% endif %}
+  </p>
+</div>
+<details>
+  <summary>Full question and choices{% if ctx.images or ctx.visuals %} with visuals{% endif %}</summary>
+  {% include '_question_context.html' %}
+  {% if explanation.passage_skeleton %}
+    <p><label>Passage outline (derived)</label></p>
+    <ul class="skeleton">{% for s in explanation.passage_skeleton %}<li>{{ s }}</li>{% endfor %}</ul>
+  {% endif %}
+</details>
+{% if explanation.rationale_paragraphs %}
+  <details>
+    <summary>Full official rationale</summary>
+    {% for para in explanation.rationale_paragraphs %}<p>{{ para }}</p>{% endfor %}
+  </details>
+{% endif %}

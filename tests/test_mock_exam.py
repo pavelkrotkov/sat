@@ -25,7 +25,7 @@ def exam(app, parent):
                 passage=f"Practice {n}",
                 correct="C",
                 images=["chart.png"],
-                rationale="Hidden reasoning",
+                rationale="Choice C is correct. Hidden reasoning",
             )
     browser = Browser(app)
     base = browser.login(learner.profile_id, "765432")
@@ -53,7 +53,14 @@ def test_mock_skip_flag_change_submit_and_review(exam):
     soup = BeautifulSoup(html, "html.parser")
     assert soup.select_one('[name="letter"][checked]')["value"] == "C"
     assert soup.select_one('[name="flag"][checked]')
-    for secret in ("Hidden reasoning", "confidence", "Correct answer", "is_correct"):
+    for secret in (
+        "Hidden reasoning",
+        "confidence",
+        "Correct answer",
+        "is_correct",
+        "Practice tip",
+        "Key —",
+    ):
         assert secret not in html
     with db_context(learner.db_path) as conn:
         assert not conn.execute("SELECT * FROM attempts").fetchall()
@@ -67,7 +74,12 @@ def test_mock_skip_flag_change_submit_and_review(exam):
     assert "Unanswered" in browser.visit(url)
     review = browser.visit(resume)
     assert "Hidden reasoning" in review and "Correct answer <b>C" in review
-    assert base + "/figures/chart.png" in review
+    assert (
+        review.index("Correct answer <b>C")
+        < review.index("Hidden reasoning")
+        < review.index(base + "/figures/chart.png")
+    )
+    assert "Practice tip (derived)" in review
     browser.visit(url, 303, revision=0, target=1, letter="C")
     browser.visit(module + "/submit", 303, confirm=True, revision=0)
     assert "1 of 27 correct" in browser.visit(result)

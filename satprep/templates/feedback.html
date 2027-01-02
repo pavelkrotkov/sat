@@ -2,11 +2,11 @@
 {% set nav = 'drill' %}
 {% block title %}{{ 'Correct' if fb.correct else 'Incorrect' }} · satprep{% endblock %}
 {% block content %}
-{% import "_visuals.html" as vx %}
 <div class="progress"><div style="width: {{ ((idx + 1) * 100 / total)|round(0) }}%"></div></div>
 <p class="drill-meta">
   <span>Question {{ idx + 1 }} of {{ total }}</span>
   {% if foundation and not is_last %}<a href="{{ prefix }}/">Pause and return home</a>{% endif %}
+  {% if fb.official_skill %}<span>{{ fb.official_skill }}</span>{% endif %}
   {% if fb.streak %}<span class="streak">{{ fb.streak }} in a row</span>{% endif %}
 </p>
 
@@ -27,30 +27,9 @@
   </span>
 </div>
 
-{% set ctx = {
-    'passage': fb.question.passage,
-    'stem': fb.question.stem,
-    'choices': fb.question.choices,
-    'images': fb.question.images,
-    'visuals': fb.question.visuals,
-    'chosen_letter': fb.chosen_letter,
-    'key_letter': fb.key_letter,
-    'source_label': fb.question.source_label,
-    'selectable': False,
-} %}
-{% include '_question_context.html' %}
-
-<div class="key-line">
-  <span class="label">Key — {{ fb.key_letter }}</span>
-  <p>{{ fb.key_text }}</p>
-  {% if fb.why_key_works %}<p class="muted">why the key works — {{ fb.why_key_works }}</p>{% endif %}
-  {% if not fb.correct and fb.chosen_text %}
-    <span class="label">Your answer — {{ fb.chosen_letter }}</span>
-    <p>{{ fb.chosen_text }}</p>
-  {% endif %}
-  {% if fb.official_skill %}<p class="muted">{{ fb.official_skill }}</p>{% endif %}
-</div>
-
+{% set ctx = fb.question %}
+{% set explanation = fb %}
+{% include '_answer_explanation.html' %}
 {% if not fb.correct %}
 <details>
 <summary>Reflect on this answer (optional)</summary>

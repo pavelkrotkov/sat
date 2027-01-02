@@ -3,7 +3,7 @@
 import json
 
 
-def _saved_tags(raw) -> list[str]:
+def saved_tags(raw) -> list[str]:
     try:
         tags = json.loads(raw or "[]")
     except ValueError:
@@ -17,7 +17,7 @@ def diagnosed_attempts(conn, rows):
     """Keep one row per attempt and preserve diagnosis order for lesson selection."""
     snapshots = None
     for row in rows:
-        tags = _saved_tags(row["error_tags"])
+        tags = saved_tags(row["error_tags"])
         if not tags:
             if snapshots is None:
                 snapshots = {}

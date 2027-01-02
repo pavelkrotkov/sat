@@ -40,6 +40,7 @@ def live(db, monkeypatch):
             stem=f"stem {i}?",
             choices=[f"q{i}-{letter}" for letter in "abcd"],
             correct="B",
+            rationale="Choice B is correct because it matches the passage.",
             source="bluebook_test",
             pool="historical",
         )
@@ -967,8 +968,7 @@ def test_review_compact_summary_is_a_labeled_excerpt(live):
     para2 = "The other choices are incorrect for unrelated reasons."
     html = _review_html_with_rationale(live, f"{para1}\n\n{para2}")
 
-    assert "(excerpt)" in html
-    assert "why the key works" in html
+    assert "Official explanation (excerpt)" in html
 
 
 def test_review_renders_null_rationale_without_crashing(live):
@@ -984,7 +984,10 @@ def test_review_renders_null_rationale_without_crashing(live):
         response = server_mod.review(None, sid, conn=conn)
 
     assert response.status_code == 200
-    assert "no official rationale stored" in response.body.decode()
+    html = response.body.decode()
+    assert "no official rationale stored" in html
+    assert "Practice tip (derived)" in html
+    assert "Official explanation (excerpt)" not in html
 
 
 def test_feedback_excerpt_never_cuts_mid_sentence(live):
@@ -992,7 +995,7 @@ def test_feedback_excerpt_never_cuts_mid_sentence(live):
     must end at a sentence boundary, never mid-sentence."""
     s1 = "Choice B is best because it stays within the passage's scope."
     s2 = "The remaining choices introduce unsupported claims."
-    # many sentences: the 600-char cap must stop at a boundary, not mid-sentence
+    # many sentences: the 300-char cap must stop at a boundary, not mid-sentence
     rationale = f"{s1} {s2} " * 40 + s2
     with db_context(live) as conn:
         sess = create_session(conn, "error_clinic", count=1, seed="fb-rat")
@@ -1006,7 +1009,38 @@ def test_feedback_excerpt_never_cuts_mid_sentence(live):
     assert fb is not None
     assert fb["why_key_works"].endswith(("scope.", "claims."))
     # the last sentence is NOT partially included (no mid-sentence cut)
-    assert len(fb["why_key_works"]) <= 600
+    assert len(fb["why_key_works"]) <= 300
+
+
+@pytest.mark.parametrize("choice", ["A", "B"])
+def test_explanation_precedes_collapsed_context_on_both_surfaces(live, choice):
+    from bs4 import BeautifulSoup
+
+    key = "Choice B is correct because the sample includes only adults."
+    wrong = "Choice A is incorrect because it includes children."
+    unrelated = "Choice D is incorrect because it describes another study."
+    with db_context(live) as conn:
+        sess = create_session(conn, "error_clinic", count=1, seed="quick-review")
+        sid = sess["plan"]["session_id"]
+        qid = sess["questions"][0]["id"]
+        conn.execute(
+            "UPDATE questions SET rationale=? WHERE id=?", (f"{wrong} {unrelated}\n{key}", qid)
+        )
+        submit_answer(conn, sid, qid, choice, 1, 900)
+        complete_session(conn, sid)
+        for response in (
+            server_mod.feedback(None, sid, 0, conn=conn),
+            server_mod.review(None, sid, conn=conn),
+        ):
+            soup = BeautifulSoup(response.body, "html.parser")
+            context = soup.select_one(".question-context").find_parent("details")
+            assert not context.has_attr("open")
+            preview = context.find_previous(class_="key-line")
+            assert preview.find_parent("details") is None
+            assert key in preview.text and unrelated not in preview.text
+            assert (wrong in preview.text) == (choice == "A")
+            assert preview.text.count("Practice tip (derived)") == 1
+            assert unrelated in soup.text
 
 
 def test_effort_uses_saved_answers_and_recent_same_mode_times(live):

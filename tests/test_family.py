@@ -168,7 +168,9 @@ def complete_drills(a, b, one, two, sid):
                 assert "Skip reflection" in page.select_one("#advance").text
                 assert "Answer saved" in page.text
                 assert page.select_one("details select[name=reason][required]")
-                assert "optional" in page.select_one("details summary").text
+                assert (
+                    "optional" in page.select_one("details:has(select[name=reason]) summary").text
+                )
             if i == 0:
                 history = BeautifulSoup(browser.visit(base + "/history"), "html.parser")
                 resume = history.find("a", string="Resume")["href"]
