@@ -16,6 +16,7 @@ from .corpus.questions import load_many
 from .ids import opaque_id
 from .training.inventory import has_mocks, ready_questions
 from .training.progress import open_question_ids
+from .training.sessions import answer_explanation
 
 SIZE = 27
 DURATION = timedelta(minutes=32)
@@ -215,5 +216,7 @@ def page(request: Request, sid: str, idx: int, conn=Conn):
             "key_letter": item.get("key", ""),
         }
         if done:
-            context["rationale"] = item["rationale"]
+            context["explanation"] = answer_explanation(
+                item["rationale"], item["key"], item["letter"]
+            )
     return request.app.state.templates.TemplateResponse(request, "mock_exam.html", context)

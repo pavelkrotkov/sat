@@ -225,8 +225,7 @@ def test_feedback_page_shows_the_original_question(db):
     assert f"/figures/{FIG.rsplit('/', 1)[-1]}" in html
     assert "your answer" in html
     assert "key" in html
-    # the verdict leads, the question comes right after, the key-line below
-    assert html.index("Not quite") < html.index(PASSAGE) < html.index("Key — A")
+    assert html.index("Not quite") < html.index("Key — A") < html.index(PASSAGE)
 
 
 def test_question_page_uses_the_shared_partial_and_stays_submittable(db):

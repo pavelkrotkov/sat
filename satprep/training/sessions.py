@@ -11,7 +11,7 @@ from ..corpus.questions import load, load_many
 from ..corpus.tagger import diagnose_attempt
 from ..corpus.tags import tags_by_question
 from ..ids import opaque_id
-from .attempt_evidence import diagnosed_attempts
+from .attempt_evidence import diagnosed_attempts, saved_tags
 from .progress import finish_covered_sessions
 from .sampler import persist_session, select_drill
 from .spacing import update_after_attempt
@@ -199,7 +199,7 @@ def answer_feedback(conn, session_id: str, question_id: int) -> dict | None:
     an answer never given.
     """
     row = conn.execute(
-        """SELECT chosen_letter, correct, confidence FROM attempts
+        """SELECT chosen_letter, correct, confidence, error_tags FROM attempts
            WHERE session_id=? AND question_id=?""",
         (session_id, question_id),
     ).fetchone()
@@ -220,7 +220,12 @@ def answer_feedback(conn, session_id: str, question_id: int) -> dict | None:
         "chosen_text": question.text_of(row["chosen_letter"]),
         "key_letter": question.correct_letter,
         "key_text": question.text_of(question.correct_letter),
-        "why_key_works": _why_key_works(question.rationale),
+        **answer_explanation(
+            question.rationale,
+            question.correct_letter,
+            row["chosen_letter"],
+            saved_tags(row["error_tags"]),
+        ),
         "official_skill": question.official_skill,
         "visuals": [dict(v) for v in question.visuals],
         "images": list(question.images),
@@ -288,7 +293,6 @@ def review_payload(conn, session_id: str) -> list[dict]:
         question = questions[r["question_id"]]
         tags = tags_by_q.get(r["question_id"], [])
         trap_tags = diagnosis or _infer_trap(tags)
-        lesson = next((config.TAG_LESSONS[t] for t in trap_tags if t in config.TAG_LESSONS), "")
         skeleton = _logical_skeleton(question.passage)
         ctx = _question_context(question)
         ctx["chosen_letter"] = r["chosen_letter"]
@@ -304,16 +308,13 @@ def review_payload(conn, session_id: str) -> list[dict]:
                 "confidence": r["confidence"],
                 "key_letter": question.correct_letter,
                 "key_text": question.text_of(question.correct_letter),
-                "why_key_works": _why_key_works(question.rationale),
+                **answer_explanation(
+                    question.rationale, question.correct_letter, r["chosen_letter"], trap_tags
+                ),
                 "official_skill": question.official_skill,
                 "reasoning_tags": tags,
                 "trap_tags": trap_tags,
-                "rationale_official": question.rationale,
-                "rationale_paragraphs": _paragraphs(question.rationale),
-                "rationale_is_official": bool(question.rationale),
                 "passage_skeleton": skeleton,
-                "lesson": lesson,
-                "lesson_source": "derived rule" if lesson else "",
             }
         )
     return out
@@ -449,11 +450,44 @@ def excerpt_sentences(text: str, max_chars: int) -> str:
     return out.strip()
 
 
+_CHOICE_REASON = re.compile(
+    r"\bChoice ([A-D]) is (incorrect|wrong|correct|(?:the )?best(?: answer)?)\b", re.I
+)
+
+
+def answer_explanation(rationale: str | None, key: str, chosen: str, tags=()) -> dict:
+    paragraphs = _paragraphs(rationale)
+    chosen_reason = ""
+    # Several choices can share one paragraph, in any order.
+    sections = re.split(r"(?i)(?=\bChoice [A-D] is\b)|\n", (rationale or "").strip())
+    key_reason = sections[0]
+    for section in sections:
+        match = _CHOICE_REASON.match(section)
+        if not match:
+            continue
+        letter = match[1].upper()
+        if match[2].lower() in ("wrong", "incorrect"):
+            if letter == chosen and chosen != key:
+                chosen_reason = excerpt_sentences(section, max_chars=200)
+        elif letter == key:
+            key_reason = section
+    lesson = next((config.TAG_LESSONS[t] for t in tags if t in config.TAG_LESSONS), "")
+    return {
+        "why_key_works": _why_key_works(key_reason),
+        "why_chosen_fails": chosen_reason,
+        "rationale_official": rationale,
+        "rationale_paragraphs": paragraphs,
+        "rationale_is_official": bool(paragraphs),
+        "lesson": lesson,
+        "lesson_source": "derived rule" if lesson else "",
+    }
+
+
 def _why_key_works(rationale: str) -> str:
     """First paragraph of the official rationale: why the key works."""
     if not rationale:
         return ""
-    return excerpt_sentences(rationale.split("\n")[0], max_chars=600)
+    return excerpt_sentences(rationale.split("\n")[0], max_chars=300)
 
 
 def _paragraphs(text: str | None) -> list[str]:

@@ -391,6 +391,7 @@ button[disabled], .btn[disabled] { opacity: .5; cursor: not-allowed; }
 }
 
 .key-line {
+  overflow-wrap: anywhere;
   background: var(--raised);
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -413,6 +414,11 @@ button[disabled], .btn[disabled] { opacity: .5; cursor: not-allowed; }
   margin-bottom: var(--s-4);
   background: var(--raised);
   box-shadow: var(--shadow);
+}
+@media (max-width: 480px) {
+  .choice-list .choice { flex-wrap: wrap; overflow-wrap: anywhere; }
+  .choice-list .text { flex: 1 1 75%; }
+  .review .question-context, .review { padding: var(--s-2); }
 }
 .pill {
   display: inline-block;
