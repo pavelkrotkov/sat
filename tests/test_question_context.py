@@ -282,3 +282,38 @@ def test_question_context_is_escaped(db):
 
     assert "<script>alert(1)</script>" not in html
     assert "&lt;script&gt;" in html
+
+
+def test_key_excerpt_after_distractor():
+    from satprep.training.sessions import answer_explanation
+
+    result = answer_explanation(
+        "Choice A is wrong because it contradicts the passage. "
+        "Choice B is the correct answer because it matches the evidence.",
+        "B",
+        "A",
+    )
+    assert "matches the evidence" in result["why_key_works"]
+    assert "contradicts" in result["why_chosen_fails"]
+
+
+def test_choice_reference_inside_key_reason_preserves_sentence():
+    from satprep.training.sessions import answer_explanation
+
+    reason = "Choice B is correct because choice A is too broad."
+    result = answer_explanation(f"{reason} Choice A is wrong because it generalizes.", "B", "A")
+    assert result["why_key_works"] == reason
+    assert result["why_chosen_fails"] == "Choice A is wrong because it generalizes."
+
+
+def test_ambiguous_rationale_shows_key_text_without_misattributing_distractors(db):
+    from bs4 import BeautifulSoup
+
+    conn, sid = _render_review(db)
+    rationale = "Choices B and D are incorrect.\nThe correct answer is A."
+    conn.execute("UPDATE questions SET rationale=?", (rationale,))
+    html = server_review_body(conn, sid)
+    preview = BeautifulSoup(html, "html.parser").select_one(".key-line")
+    assert CHOICES[KEY] in preview.text
+    assert "Choices B and D" not in preview.text
+    assert "Choices B and D are incorrect." in html

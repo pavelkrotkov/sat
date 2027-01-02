@@ -40,6 +40,7 @@ def live(db, monkeypatch):
             stem=f"stem {i}?",
             choices=[f"q{i}-{letter}" for letter in "abcd"],
             correct="B",
+            rationale="Choice B is correct because it matches the passage.",
             source="bluebook_test",
             pool="historical",
         )
@@ -992,7 +993,7 @@ def test_feedback_excerpt_never_cuts_mid_sentence(live):
     must end at a sentence boundary, never mid-sentence."""
     s1 = "Choice B is best because it stays within the passage's scope."
     s2 = "The remaining choices introduce unsupported claims."
-    # many sentences: the 600-char cap must stop at a boundary, not mid-sentence
+    # many sentences: the 300-char cap must stop at a boundary, not mid-sentence
     rationale = f"{s1} {s2} " * 40 + s2
     with db_context(live) as conn:
         sess = create_session(conn, "error_clinic", count=1, seed="fb-rat")
@@ -1006,7 +1007,7 @@ def test_feedback_excerpt_never_cuts_mid_sentence(live):
     assert fb is not None
     assert fb["why_key_works"].endswith(("scope.", "claims."))
     # the last sentence is NOT partially included (no mid-sentence cut)
-    assert len(fb["why_key_works"]) <= 600
+    assert len(fb["why_key_works"]) <= 300
 
 
 @pytest.mark.parametrize("choice", ["A", "B"])

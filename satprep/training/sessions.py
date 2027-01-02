@@ -420,7 +420,7 @@ def _split_sentences(text: str) -> list[str]:
             # space the split consumed)
             buf += closing + " " + nxt
     sentences.append(buf)
-    return sentences
+    return [sentence.replace("\x00", ".") for sentence in sentences]
 
 
 def excerpt_sentences(text: str, max_chars: int) -> str:
@@ -444,24 +444,33 @@ def excerpt_sentences(text: str, max_chars: int) -> str:
             break
         excerpt.append(s)
         total += len(s) + 1
-    out = " ".join(excerpt).replace("\x00", ".")
+    out = " ".join(excerpt)
     if len(out) > max_chars:
         out = out[:max_chars].rsplit(" ", 1)[0]
     return out.strip()
 
 
 _CHOICE_REASON = re.compile(
-    r"\bChoice ([A-D]) is (incorrect|wrong|correct|(?:the )?best(?: answer)?)\b", re.I
+    r"\bChoice ([A-D]) is (incorrect|wrong|(?:the )?(?:correct|right|best)(?: answer)?)\b", re.I
 )
+
+
+def _choice_sections(paragraphs: list[str]):
+    for paragraph in paragraphs:
+        section = []
+        for sentence in _split_sentences(paragraph):
+            if section and re.match(r"Choices?\b", sentence, re.I):
+                yield " ".join(section)
+                section = []
+            section.append(sentence)
+        yield " ".join(section)
 
 
 def answer_explanation(rationale: str | None, key: str, chosen: str, tags=()) -> dict:
     paragraphs = _paragraphs(rationale)
     chosen_reason = ""
-    # Several choices can share one paragraph, in any order.
-    sections = re.split(r"(?i)(?=\bChoice [A-D] is\b)|\n", (rationale or "").strip())
-    key_reason = sections[0]
-    for section in sections:
+    key_reason = ""
+    for section in _choice_sections(paragraphs):
         match = _CHOICE_REASON.match(section)
         if not match:
             continue

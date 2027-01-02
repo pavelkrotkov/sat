@@ -25,7 +25,7 @@ def exam(app, parent):
                 passage=f"Practice {n}",
                 correct="C",
                 images=["chart.png"],
-                rationale="Hidden reasoning",
+                rationale="Choice C is correct. Hidden reasoning",
             )
     browser = Browser(app)
     base = browser.login(learner.profile_id, "765432")
