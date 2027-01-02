@@ -1005,3 +1005,36 @@ def test_feedback_excerpt_never_cuts_mid_sentence(live):
     assert fb["why_key_works"].endswith(("scope.", "claims."))
     # the last sentence is NOT partially included (no mid-sentence cut)
     assert len(fb["why_key_works"]) <= 600
+
+
+def test_pace_uses_saved_answer_times_across_feedback_and_refresh(live):
+    with db_context(live) as conn:
+        session = create_session(conn, "error_clinic", count=2, seed="pace")
+        sid = session["plan"]["session_id"]
+        first, second = session["questions"]
+        submit_answer(conn, sid, first["id"], "B", 3, 60000)
+        feedback = server_mod.feedback(None, sid, 0, conn).body.decode()
+        assert "This question 1:00" in feedback and "0:11 ahead" in feedback
+        assert 'id="answer-time"' not in feedback
+        submit_answer(conn, sid, first["id"], "B", 3, 500000)
+        for _ in range(2):
+            question = server_mod.question(None, sid, 1, conn).body.decode()
+            assert 'data-total="60000"' in question and 'data-target="142222"' in question
+        submit_answer(conn, sid, second["id"], "B", 3, 100000)
+        results = server_mod.results(None, sid, conn).body.decode()
+        assert "Active total 2:40" in results and "1:20 per timed question" in results
+        assert "0:17 behind" in results
+
+
+def test_missing_durations_are_never_fast_answers(live):
+    with db_context(live) as conn:
+        session = create_session(conn, "error_clinic", count=3, seed="partial")
+        sid = session["plan"]["session_id"]
+        for i, ms in enumerate([0, -1, 90000]):
+            submit_answer(conn, sid, session["questions"][i]["id"], "A", 2, ms)
+            if not i:
+                feedback = server_mod.feedback(None, sid, i, conn).body.decode()
+                assert "This question unavailable" in feedback and "Pace unavailable" in feedback
+        results = server_mod.results(None, sid, conn).body.decode()
+        assert "1 of 3 timed" in results and "1:30 per timed question" in results
+        assert "0:18 behind" in results

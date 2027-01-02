@@ -4,7 +4,7 @@ import json
 import re
 import statistics
 
-from .. import config
+from .. import config, pacing
 from ..clock import utc_now
 from ..corpus.ingest import mark_benchmark_seen
 from ..corpus.questions import load, load_many
@@ -256,7 +256,7 @@ def complete_session(conn, session_id: str) -> dict:
     times = []
     correct = confident_wrong = low_conf_right = 0
     for row in rows:
-        if row["time_ms"]:
+        if pacing.measured(row["time_ms"]):
             times.append(row["time_ms"])
         if row["correct"]:
             correct += 1

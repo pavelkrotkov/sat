@@ -208,7 +208,8 @@ button[disabled], .btn[disabled] { opacity: .5; cursor: not-allowed; }
   transition: width .35s var(--ease);
 }
 
-.drill-meta {
+.drill-meta:not([hidden]) {
+  flex-wrap: wrap;
   display: flex;
   align-items: baseline;
   justify-content: space-between;

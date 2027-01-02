@@ -13,6 +13,69 @@
 (function () {
   "use strict";
 
+  function clockText(ms) {
+    var seconds = Math.floor(ms / 1000);
+    return Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+  }
+
+  function paceText(delta) {
+    if (Math.abs(delta) < 1000) return "On pace";
+    return clockText(Math.abs(delta)) + (delta > 0 ? " ahead" : " behind");
+  }
+
+  var timing = document.getElementById("answer-time");
+  if (timing) startAnswerTimer(timing);
+
+  function startAnswerTimer(panel) {
+    var elapsed = document.getElementById("elapsed_ms");
+    var timer = document.getElementById("timer");
+    var total = document.getElementById("active-total");
+    var pace = document.getElementById("pace");
+    // Keep only this tab's unsaved visit. Saved answers come from the server.
+    var key = "answer:" + location.pathname;
+    var saved = 0;
+    try {
+      saved = Number(sessionStorage.getItem(key)) || 0;
+    } catch (_) { /* Storage may be disabled. */ }
+    var started = document.hidden ? null : performance.now();
+    function active() {
+      return Math.floor(saved + (started === null ? 0 : performance.now() - started));
+    }
+    function tick() {
+      var ms = active();
+      var sum = Number(panel.dataset.total) + ms;
+      timer.textContent = clockText(Number(panel.dataset.current) + ms);
+      total.textContent = clockText(sum);
+      if (pace) pace.textContent = paceText(Number(panel.dataset.target) - sum);
+    }
+    function pause() {
+      saved = active();
+      started = null;
+      try {
+        sessionStorage.setItem(key, String(saved));
+      } catch (_) { /* Timing still works until a reload. */ }
+    }
+    function resume() {
+      if (!document.hidden && started === null) started = performance.now();
+      tick();
+    }
+    document.addEventListener("visibilitychange", function () {
+      if (document.hidden) pause();
+      else resume();
+    });
+    window.addEventListener("pagehide", pause);
+    window.addEventListener("pageshow", resume);
+    elapsed.form.addEventListener("submit", function () {
+      elapsed.value = String(active());
+      saved = 0;
+      started = null;
+      pause();
+    });
+    panel.hidden = false;
+    tick();
+    setInterval(tick, 1000);
+  }
+
   var mockClock = document.getElementById("mock-clock");
   if (mockClock) startCountdown(mockClock);
 
@@ -21,13 +84,18 @@
     // Display the lower bound, but wait for the upper bound before fetching results.
     var navigation = performance.getEntriesByType("navigation")[0];
     var remaining = Number(clock.dataset.remainingMs);
+    var wall = document.getElementById("wall-time");
+    var pace = document.getElementById("wall-pace");
     var origin = Date.now() - performance.now();
     var deadline = navigation ? origin + navigation.requestStart + remaining : Date.now() + remaining;
     var resultsAt = navigation ? origin + navigation.responseStart + remaining : deadline;
     function tick() {
       var now = Date.now();
       var seconds = Math.max(0, Math.ceil((deadline - now) / 1000));
-      clock.textContent = Math.floor(seconds / 60) + ":" + String(seconds % 60).padStart(2, "0");
+      clock.textContent = clockText(seconds * 1000);
+      var used = Number(clock.dataset.duration) - Math.max(0, deadline - now);
+      wall.textContent = clockText(used);
+      if (pace) pace.textContent = paceText(Number(clock.dataset.target) - used);
       if (now >= resultsAt) {
         clearInterval(timer);
         window.removeEventListener("pageshow", tick);
@@ -48,26 +116,6 @@
   function enhanceQuestion(form) {
     var hints = document.getElementById("answer-keys");
     if (hints) hints.hidden = false;
-    var started = Date.now();
-    var elapsed = document.getElementById("elapsed_ms");
-    var timer = document.getElementById("timer");
-
-    if (timer) {
-      var tick = function () {
-        var s = Math.floor((Date.now() - started) / 1000);
-        timer.textContent = Math.floor(s / 60) + ":" + String(s % 60).padStart(2, "0");
-      };
-      tick();
-      setInterval(tick, 1000);
-    }
-
-    // The hidden field is stamped on submit rather than on a button's onclick:
-    // the form can also be submitted by Enter or by the keyboard shortcuts
-    // below, and those paths recorded 0ms before.
-    form.addEventListener("submit", function () {
-      if (elapsed) elapsed.value = String(Date.now() - started);
-    });
-
     var choices = Array.prototype.slice.call(
       form.querySelectorAll('input[name="letter"]')
     );

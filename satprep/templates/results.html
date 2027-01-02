@@ -35,6 +35,8 @@
   {% endif %}
 </section>
 
+{% if timing %}{% include "_timing_summary.html" %}{% endif %}
+
 {% if comparison.previous %}
 <section>
   <h2>Against your recent sessions</h2>
