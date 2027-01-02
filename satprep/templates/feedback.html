@@ -10,6 +10,7 @@
   {% if fb.streak %}<span class="streak">{{ fb.streak }} in a row</span>{% endif %}
 </p>
 
+{% include '_effort.html' %}
 <div class="verdict {{ 'right' if fb.correct else 'wrong' }}">
   <span class="mark" aria-hidden="true">{{ '✓' if fb.correct else '✗' }}</span>
   <span>

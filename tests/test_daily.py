@@ -115,6 +115,10 @@ def test_same_bank_separate_reviews_focus_and_resume_after_sign_out(app, parent)
     for _ in range(2):
         today = card(browser, base)
         assert "2 of 6 answers saved. Resume at question 2." in today.text
+        assert "4 questions left · about 8 minutes (default estimate" in today.text
+        page = browser.visit(f"{base}/question/{sessions[one.profile_id]}/1")
+        assert "4 questions left · about 8 minutes (default estimate" in page
+        assert "2 of 6 answers saved" in page
         assert sessions[two.profile_id] not in str(today)
         assert (
             browser.visit(today.a["href"], 303) == f"{base}/question/{sessions[one.profile_id]}/1"
