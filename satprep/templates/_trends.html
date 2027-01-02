@@ -1,0 +1,16 @@
+<section>
+  <h2>How you’re doing</h2>
+  {% for trend in trends %}
+    {% set latest = trend.latest %}
+    {% set count = trend.previous|length %}
+    <p>In your latest multi-question {{ latest.mode|replace('_', ' ') }} session, you got {{ latest.correct }} of {{ latest.n }} right ({{ latest.accuracy }}%).
+    {% if count %}
+      Your accuracy {% if trend.delta > 0 %}rose by {{ trend.delta }} percentage point{{ 's' if trend.delta != 1 }}{% elif trend.delta < 0 %}fell by {{ -trend.delta }} percentage point{{ 's' if trend.delta != -1 }}{% else %}stayed the same{% endif %}
+      compared with {% if count == 1 %}your previous session{% else %}the average of your previous {{ count }} sessions{% endif %} in this mode ({{ trend.baseline }}%).
+    {% else %}
+      Finish another set of at least two questions in this mode to see how your accuracy changes.
+    {% endif %}</p>
+  {% else %}
+    <p>Finish two sets of at least two questions in the same practice mode to compare your accuracy.</p>
+  {% endfor %}
+</section>

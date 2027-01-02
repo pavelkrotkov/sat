@@ -1005,3 +1005,65 @@ def test_feedback_excerpt_never_cuts_mid_sentence(live):
     assert fb["why_key_works"].endswith(("scope.", "claims."))
     # the last sentence is NOT partially included (no mid-sentence cut)
     assert len(fb["why_key_works"]) <= 600
+
+
+def test_effort_uses_saved_answers_and_recent_same_mode_times(live):
+    with db_context(live) as conn:
+        drill = create_session(conn, "error_clinic", count=8, seed="pace")
+        sid = drill["plan"]["session_id"]
+        questions = drill["questions"]
+        for index, ms in enumerate([0, 900_000, 30_000, 60_000]):
+            submit_answer(conn, sid, questions[index]["id"], "B", 3, ms)
+        html = server_mod.question(None, sid, 4, conn=conn).body.decode()
+        assert "4 questions left · about 5 minutes (default estimate" in html
+        submit_answer(conn, sid, questions[6]["id"], "B", 3, 45_000)
+        for page in (
+            server_mod.question(None, sid, 4, conn=conn),
+            server_mod.feedback(None, sid, 6, conn=conn),
+        ):
+            assert (
+                "3 questions left · about 3 minutes based on your recent pace" in page.body.decode()
+            )
+        other = create_session(conn, "targeted_drill", count=2, seed="other")
+        page = server_mod.question(None, other["plan"]["session_id"], 0, conn=conn)
+        assert "default estimate" in page.body.decode()
+
+
+def test_progress_tracks_complete_sets_by_mode(live):
+    with db_context(live) as conn:
+
+        def finish(seed, letters, mode="error_clinic", count=2):
+            drill = create_session(conn, mode, count=count, seed=seed)
+            sid = drill["plan"]["session_id"]
+            for q, letter in zip(drill["questions"], letters, strict=False):
+                submit_answer(conn, sid, q["id"], letter, 3, 30000)
+            return sid
+
+        assert "Finish two sets" in server_mod.progress(None, conn=conn).body.decode()
+        finish("first", "AB")
+        assert "Finish another set" in server_mod.dashboard(None, conn=conn).body.decode()
+        finish("other", "AA", "targeted_drill")
+        single = finish("single", "A", count=1)
+        assert b"Only complete sets" in server_mod.results(None, single, conn).body
+        partial = finish("partial", "AA", count=3)
+        conn.execute("UPDATE sessions SET status='completed' WHERE id=?", (partial,))
+        finish("open", "A")
+        finish("better", "BB")
+        for render in (server_mod.dashboard, server_mod.progress):
+            html = render(None, conn=conn).body.decode()
+            assert "rose by 50.0 percentage points" in html
+        sid = finish("lower", "AA")
+        html = server_mod.progress(None, conn=conn).body.decode()
+        assert "fell by 75.0 percentage points" in html
+        assert "average of your previous 2 sessions" in html
+        assert "75.0%" in server_mod.results(None, sid, conn=conn).body.decode()
+
+
+def test_estimate_matches_picker_and_trend_rounds_only_after_comparison(db):
+    from satprep.analytics import _comparison, effort_estimate
+
+    conn, _ = db
+    assert effort_estimate(conn, "targeted_drill", 12)["minutes"] == 15
+    assert effort_estimate(conn, "hard_mixed", 27)["minutes"] == 32
+    prior = [{"correct": 0, "n": 2}, {"correct": 1, "n": 3}]
+    assert _comparison(100 / 6, prior)["delta"] == 0

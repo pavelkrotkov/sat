@@ -11,9 +11,11 @@
     <span class="headline">{{ comparison.accuracy }}%</span>
     <span class="muted">
       {% if comparison.is_personal_best %}
-        best of your recent sessions
+        best of your recent sessions in this mode
+      {% elif comparison.excluded %}
+        Only complete sets of at least two questions count toward comparisons.
       {% elif comparison.delta is none %}
-        your first session — this is the baseline to beat
+        No earlier comparable score in this mode.
       {% elif comparison.delta > 0 %}
         {{ comparison.delta }} points above your recent average of {{ comparison.baseline }}%
       {% elif comparison.delta < 0 %}
@@ -37,7 +39,7 @@
 
 {% if comparison.previous %}
 <section>
-  <h2>Against your recent sessions</h2>
+  <h2>Against your recent sessions in this mode</h2>
   <div class="bars">
     <div class="bar-row">
       <div class="bar-head"><span class="name">this session</span><span class="value">{{ comparison.accuracy }}%</span></div>
