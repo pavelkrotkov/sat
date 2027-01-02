@@ -29,6 +29,7 @@ from .config import REASONING_TAGS
 from .corpus.questions import load as load_question
 from .corpus.tags import all_tags_with_origin, set_manual, suppress
 from .db import db_context
+from .practice_inventory import similar, skill_name, start_similar
 from .training import foundation, onboarding
 from .training.introduction import PER_DOMAIN, plan_introduction
 from .training.progress import open_session, session_progress
@@ -443,14 +444,35 @@ def review(request: Request, sid: str, conn=Conn):
     if not state.immediate_feedback and state.next_index is not None:
         return RedirectResponse(_next_url(sid, state), status_code=303)
     rows = review_payload(conn, sid)
+    for row in rows:
+        row["official_skill"] = skill_name(row["official_skill"])
+    skills = {r["official_skill"] for r in rows if not r["correct"]}
     return templates.TemplateResponse(
         request,
         "review.html",
         {
             "reviews": rows,
+            "available_skills": similar(conn, _context(request)["learner"], skills).keys(),
             "sid": sid,
         },
     )
+
+
+@practice.post("/review/{sid}/{qid}/similar")
+def practice_miss(request: Request, sid: str, qid: int, conn=Conn):
+    with conn:
+        conn.execute("BEGIN IMMEDIATE")
+        state = session_progress(conn, sid)
+        if not state or (not state.immediate_feedback and state.next_index is not None):
+            raise HTTPException(404)
+        row = conn.execute(
+            """SELECT q.official_skill FROM attempts a JOIN questions q ON q.id=a.question_id
+               WHERE a.session_id=? AND a.question_id=? AND a.correct=0""",
+            (sid, qid),
+        ).fetchone()
+        if not row:
+            raise HTTPException(404)
+        return start_similar(conn, _context(request)["learner"], row[0] or "")
 
 
 @practice.get("/progress", response_class=HTMLResponse)

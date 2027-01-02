@@ -1,6 +1,6 @@
 import json
 
-from satprep.corpus.ingest import ingest_bluebook
+from satprep.corpus.ingest import ingest_bluebook, ingest_qbank
 from satprep.db import connect, db_context
 
 
@@ -130,3 +130,17 @@ def test_unknown_correctness_never_recorded(tmp_path, monkeypatch):
     _write_corpus(tmp_path, [rec])
     stats = _ingest(str(tmp_path / "t2.db"))
     assert stats["attempts_added"] == 0
+
+
+def test_json_null_skill_is_missing_metadata(db, tmp_path):
+    conn, _ = db
+    question = {
+        "passage": "Text",
+        "stem": "Which?",
+        "choices": ["a", "b", "c", "d"],
+        "correct": "A",
+        "skill": None,
+    }
+    (tmp_path / "bank.json").write_text(json.dumps([question]))
+    ingest_qbank(conn, tmp_path)
+    assert conn.execute("SELECT official_skill FROM questions").fetchone()[0] == ""

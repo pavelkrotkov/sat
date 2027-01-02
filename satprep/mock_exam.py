@@ -4,18 +4,16 @@ import json
 import math
 import random
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import RedirectResponse
 
 from . import clock, family
-from .config import OFFICIAL_DOMAINS
 from .corpus.questions import load_many
 from .ids import opaque_id
-from .training.inventory import has_mocks, ready_questions
-from .training.progress import open_question_ids
+from .practice_inventory import eligible, similar, skill_name, start_similar
+from .training.inventory import has_mocks
 
 SIZE = 27
 DURATION = timedelta(minutes=32)
@@ -41,30 +39,10 @@ def overview(conn):
     ).fetchall()
 
 
-def _valid_question(q):
-    return (
-        (not q.official_domain or q.official_domain in OFFICIAL_DOMAINS)
-        and bool(q.stem.strip())
-        and len(q.choices) == 4
-        and {c.letter for c in q.choices if c.text.strip()} == set("ABCD")
-        and q.correct_letter in ("A", "B", "C", "D")
-    )
-
-
-def _eligible(conn, workspace):
-    # A question already assigned to another module could reveal its key mid-exam.
-    reserved = open_question_ids(conn)
-    for q in ready_questions(conn, workspace.root / "images", "fresh_training"):
-        if q.id in reserved or not _valid_question(q):
-            continue
-        files = [v["file"] for v in q.visuals if v["kind"] == "image"] if q.visuals else q.images
-        if all(family.figure_path(workspace, Path(name).name) for name in files):
-            yield q.id
-
-
 def _snapshot(q):
     return {
         "qid": q.id,
+        "skill": q.official_skill,
         "letter": "",
         "flag": False,
         "revision": 0,
@@ -95,7 +73,7 @@ def begin(request: Request, conn=Conn):
     previous = conn.execute("SELECT id, position FROM mock_exams WHERE score IS NULL").fetchone()
     if previous:
         return _redirect(*previous)
-    ids = list(_eligible(conn, request.state.workspace))
+    ids = [q.id for q in eligible(conn, request.state.workspace)]
     if len(ids) < SIZE:
         raise HTTPException(
             409,
@@ -191,6 +169,26 @@ def save(
     return _redirect(sid, target)
 
 
+def _review_skill(conn, item):
+    if "skill" in item:
+        return item["skill"]
+    # Exams saved before skills were snapshotted still reference the bank question.
+    row = conn.execute("SELECT official_skill FROM questions WHERE id=?", (item["qid"],)).fetchone()
+    return (row[0] or "") if row else ""
+
+
+@router.post("/{sid}/{idx}/similar")
+def practice_miss(request: Request, sid: str, idx: int, conn=Conn):
+    with conn:
+        exam = _exam(conn, sid)
+        if exam["score"] is None or not 0 <= idx < len(exam["items"]):
+            raise HTTPException(404)
+        item = exam["items"][idx]
+        if item["letter"] == item["key"]:
+            raise HTTPException(404)
+        return start_similar(conn, request.state.workspace, _review_skill(conn, item))
+
+
 @router.get("/{sid}/{idx}")
 def page(request: Request, sid: str, idx: int, conn=Conn):
     if not 0 <= idx <= SIZE:
@@ -216,4 +214,8 @@ def page(request: Request, sid: str, idx: int, conn=Conn):
         }
         if done:
             context["rationale"] = item["rationale"]
+            if item["letter"] != item["key"]:
+                skill = skill_name(_review_skill(conn, item))
+                context["skill"] = skill
+                context["available"] = bool(similar(conn, request.state.workspace, [skill]))
     return request.app.state.templates.TemplateResponse(request, "mock_exam.html", context)

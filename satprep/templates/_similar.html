@@ -1,0 +1,10 @@
+{% if available %}
+<form method="post" action="{{ action }}">
+  <p>Practice {{ skill }} separately. Your original score stays the same.</p>
+  <button class="btn ghost">Try a similar question</button>
+</form>
+{% elif skill %}
+<p class="muted">No fresh question is available for {{ skill }}.</p>
+{% else %}
+<p class="muted">We can’t match a similar question because this item has no recorded skill.</p>
+{% endif %}
