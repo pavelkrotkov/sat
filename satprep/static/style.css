@@ -74,6 +74,7 @@ body {
 
 nav {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--s-4);
   padding: var(--s-3) var(--s-5);
@@ -416,6 +417,7 @@ button[disabled], .btn[disabled] { opacity: .5; cursor: not-allowed; }
   box-shadow: var(--shadow);
 }
 @media (max-width: 480px) {
+  nav { gap: 0 var(--s-2); padding-inline: var(--s-2); }
   .choice-list .choice { flex-wrap: wrap; overflow-wrap: anywhere; }
   .choice-list .text { flex: 1 1 75%; }
   .review .question-context, .review { padding: var(--s-2); }
